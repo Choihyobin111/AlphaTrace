@@ -1,0 +1,91 @@
+"""AlphaTrace × Qlib 量化融合 API：信号导出、消融实验对比、S4 AutoResearch 因子自进化与锁定 OOS 终测。"""
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from advisor.api.common import OWNER, Jobs, Svc, conflict_on
+from advisor.quant import EvoTransitionError
+from advisor.rsi.ledger import LedgerError
+
+router = APIRouter(prefix="/api/quant")
+
+
+class EvolveIn(BaseModel):
+    rounds: int = Field(default=1, ge=1, le=5)
+
+
+class ApproveIn(BaseModel):
+    note: str = ""
+
+
+class RejectIn(BaseModel):
+    reason: str = ""
+
+
+class RollbackIn(BaseModel):
+    reason: str
+
+
+@router.get("/overview")
+def overview(svc: Svc):
+    return svc.quant.overview()
+
+
+@router.post("/signals/export")
+def export_signals(svc: Svc):
+    sigs = svc.quant.export_signals()
+    return {"count": len(sigs), "veto_count": sum(1 for s in sigs if s["risk_veto"]), "signals": sigs}
+
+
+@router.post("/ablation")
+def start_ablation(svc: Svc, jobs: Jobs):
+    return jobs.start(svc, "quant_ablation", lambda log: svc.quant.run_ablation(log=log), key="quant:ablation")
+
+
+@router.get("/ablation/{run_id}")
+def get_ablation(run_id: str, svc: Svc):
+    doc = svc.quant.get_ablation(run_id)
+    if not doc:
+        raise HTTPException(404, "消融实验记录不存在")
+    return doc
+
+
+@router.post("/autoresearch/step")
+def start_evolve(body: EvolveIn, svc: Svc, jobs: Jobs):
+    def _run(log):
+        last = None
+        for i in range(body.rounds):
+            log(f"=== S4 AutoResearch 第 {i + 1}/{body.rounds} 轮 ===")
+            last = svc.quant.evolve_step(OWNER, log=log)
+        return last
+
+    return jobs.start(svc, "quant_evolve", _run, key="quant:evolve")
+
+
+@router.post("/autoresearch/{run_id}/approve")
+def approve(run_id: str, body: ApproveIn, svc: Svc):
+    with conflict_on(EvoTransitionError):
+        return svc.quant.approve(run_id, OWNER, body.note).model_dump(mode="json")
+
+
+@router.post("/autoresearch/{run_id}/reject")
+def reject(run_id: str, body: RejectIn, svc: Svc):
+    with conflict_on(EvoTransitionError):
+        return svc.quant.reject(run_id, OWNER, body.reason).model_dump(mode="json")
+
+
+@router.post("/autoresearch/{run_id}/release")
+def release(run_id: str, svc: Svc):
+    with conflict_on(EvoTransitionError, LedgerError):
+        return svc.quant.release(run_id, OWNER).model_dump(mode="json")
+
+
+@router.post("/autoresearch/{run_id}/locked-test")
+def locked_test(run_id: str, svc: Svc):
+    with conflict_on(EvoTransitionError):
+        return svc.quant.evaluate_locked_test(run_id, OWNER).model_dump(mode="json")
+
+
+@router.post("/autoresearch/rollback")
+def rollback(body: RollbackIn, svc: Svc):
+    with conflict_on(EvoTransitionError, LedgerError):
+        return svc.quant.rollback(OWNER, body.reason)

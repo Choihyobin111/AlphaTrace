@@ -1,0 +1,10 @@
+# 代码只按"角色"取模型；型号只在这里出现，也可通过 .env 的 LLM_MODEL_CLASSIFY / LLM_MODEL_DRAFT / LLM_MODEL_REASON 覆盖。
+# 默认对齐 DeepSeek 官方公开 API（deepseek-chat）；如需将深度推理切换为推理模型，可在 .env 设置 LLM_MODEL_REASON=deepseek-reasoner。
+# 若使用支持 reasoning_effort 的定制网关，可按需在对应角色下补充 effort 字段。
+roles:
+  classify:            # System 1：路由、意图、是否升级等离散判断
+    model: deepseek-chat
+  draft:               # 快生成：查询词、摘要、快查草稿
+    model: deepseek-chat
+  reason:              # System 2：标准研究与多专家综合推理
+    model: deepseek-chat
