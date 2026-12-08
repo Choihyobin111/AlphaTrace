@@ -1,10 +1,12 @@
 """独立进程运行的真实 pyqlib 桥接脚本。
 
-用于在隔离的 Python 3.10/3.11 Qlib 环境中执行真实 `qlib.init()`、`D.features()`、`TopkDropoutStrategy`
-以及叠加了 AlphaTrace 严格 PIT 风控掩码的 `AlphaTraceVetoStrategy`。
+用于在隔离的 Python 3.10/3.11 Qlib 环境中执行真实 `qlib.init()`、`Alpha158` 158 因子库、
+`LightGBM` 截面排序回归（严格 Train 内部分出早停集，零泄露）、`TopkDropoutStrategy`
+以及叠加了 AlphaTrace 严格 PIT 风控掩码与 S4 AutoResearch 增量因子的回测。
 """
 import argparse
 import csv
+import hashlib
 import json
 import os
 from datetime import date
@@ -47,8 +49,7 @@ def _normalize_qlib_expr(expr: str) -> tuple[str, bool]:
     s = expr.strip()
     need_rank = False
     while True:
-        if s.startswith("Rank(") and s.endswith(")") and "," not in s[5:-1].split(")")[-1]:
-            # 检查是否是单参数 Rank(...) 而非 Rank(x, N)
+        if s.startswith("Rank(") and s.endswith(")"):
             inner = s[5:-1].strip()
             depth, has_top_comma = 0, False
             for ch in inner:
@@ -70,22 +71,48 @@ def _normalize_qlib_expr(expr: str) -> tuple[str, bool]:
     return s, need_rank
 
 
+def _load_alpha158_cached(provider_uri: str, start_all: str, end_all: str):
+    """加载沪深 300 完整 Alpha158 (158 因子) + 1日/5日标签，并缓存至 /tmp 避免重复计算。"""
+    import numpy as np
+    import pandas as pd
+    from qlib.contrib.data.loader import Alpha158DL
+    from qlib.data import D
+
+    cache_key = hashlib.md5(f"{provider_uri}|csi300|{start_all}|{end_all}".encode()).hexdigest()[:12]
+    cache_path = Path("/tmp") / f"alphatrace_alpha158_{cache_key}.parquet"
+    if cache_path.exists():
+        return pd.read_parquet(cache_path)
+
+    instruments = D.instruments("csi300")
+    a158_fields, a158_names = Alpha158DL.get_feature_config()
+    df = D.features(
+        instruments,
+        a158_fields + ["Ref($close, -1)/$close - 1", "Ref($close, -5)/$close - 1"],
+        start_time=start_all,
+        end_time=end_all,
+    )
+    df.columns = list(a158_names) + ["__label_1d__", "__label_5d__"]
+    for c in df.columns:
+        df[c] = df[c].astype(np.float32)
+    try:
+        df.to_parquet(cache_path)
+    except Exception:
+        pass
+    return df
+
+
 def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
+    import lightgbm as lgb
     import numpy as np
     import pandas as pd
     import qlib
     from qlib.backtest import backtest as qlib_backtest
     from qlib.config import REG_CN
     from qlib.contrib.evaluate import risk_analysis
-    from qlib.contrib.strategy import TopkDropoutStrategy
     from qlib.data import D
 
     qlib.init(provider_uri=spec["provider_uri"], region=REG_CN)
     instruments = D.instruments("csi300")
-    normed = [_normalize_qlib_expr(f["expression"]) for f in spec["factors"]]
-    fields = [expr for expr, _ in normed]
-    need_ranks = [nr for _, nr in normed]
-    weights = [float(f.get("weight", 1.0)) for f in spec["factors"]]
     sig_map = _load_signals(spec.get("signals_csv"))
 
     all_starts = [sp["start"] for sp in spec["splits"]]
@@ -94,61 +121,84 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
     start_all = min(all_starts + [train_win["start"]])
     end_all = max(all_ends + [train_win["end"]])
 
-    # 额外拉取 1日收益（用于 IC/RankIC 评测）与 5日收益（仅在 Train 窗口拟合低换手 Ridge 权重，末端留 5 日防泄露）
-    df = D.features(
-        instruments,
-        fields + ["Ref($close, -1)/$close - 1", "Ref($close, -5)/$close - 1"],
-        start_time=start_all,
-        end_time=end_all,
-    )
-    factor_cols = list(df.columns[:-2])
-    label_1d = df.columns[-2]
-    label_5d = df.columns[-1]
+    # 1. 加载官方 Qlib Alpha158（158 个量价特征）+ 1日/5日标签
+    base_df = _load_alpha158_cached(spec["provider_uri"], start_all, end_all)
+    label_1d = base_df["__label_1d__"].astype(float)
+    label_5d = base_df["__label_5d__"].astype(float)
+    feat_df = base_df.drop(columns=["__label_1d__", "__label_5d__"]).copy()
+    alpha158_n = feat_df.shape[1]
 
-    # 截面标准化每个因子（如含单参数 Rank 包装则先做截面分位秩），并计算新增因子与已有因子的最大相关性
-    z_df = pd.DataFrame(index=df.index, dtype=float)
-    z_cols: list[pd.Series] = []
-    for col, nr in zip(factor_cols, need_ranks):
-        raw = df[col].groupby(level="datetime", group_keys=False).rank(pct=True) if nr else df[col]
-        grp = raw.groupby(level="datetime", group_keys=False)
-        z = ((raw - grp.transform("mean")) / grp.transform("std").replace(0.0, np.nan)).fillna(0.0)
-        z = z.clip(-3.0, 3.0)
-        z_df[col] = z
-        z_cols.append(z)
-
+    # 2. 合并 S4 AutoResearch 新增进化因子（F-001/F-002 为离线种子占位，Alpha158 已覆盖其量价信息，新增因子作为增量特征并入）
+    extra_factors = [f for f in spec.get("factors", []) if f.get("id") not in ("F-001", "F-002")]
     corr_max = 0.0
-    if len(z_cols) >= 2:
-        last_z = z_cols[-1]
-        for prev_z in z_cols[:-1]:
-            c = float(abs(last_z.corr(prev_z)))
-            if np.isfinite(c):
-                corr_max = max(corr_max, c)
+    extra_names: list[str] = []
+    if extra_factors:
+        normed = [_normalize_qlib_expr(f["expression"]) for f in extra_factors]
+        extra_fields = [expr for expr, _ in normed]
+        need_ranks = [nr for _, nr in normed]
+        extra_raw = D.features(instruments, extra_fields, start_time=start_all, end_time=end_all)
+        extra_raw = extra_raw.reindex(feat_df.index)
+        for idx, (f_meta, col, nr) in enumerate(zip(extra_factors, extra_raw.columns, need_ranks)):
+            col_name = f"S4_{f_meta.get('id', f'E{idx}')}"
+            s_val = extra_raw[col].astype(float)
+            if nr:
+                s_val = s_val.groupby(level="datetime", group_keys=False).rank(pct=True)
+            grp = s_val.groupby(level="datetime", group_keys=False)
+            z = ((s_val - grp.transform("mean")) / grp.transform("std").replace(0.0, np.nan)).clip(-3.0, 3.0)
+            feat_df[col_name] = z.astype(np.float32)
+            extra_names.append(col_name)
 
-    # 严格仅在 Train 窗口拟合强正则 Ridge 因子组合模型（呼应 R&D-Agent-Quant 因子+模型联合优化，绝不碰 Valid/Test）
-    from sklearn.linear_model import Ridge
+        # 计算最新增 S4 因子与 Alpha158 代表因子的最大相关性（用于 S4 防过拟合门控）
+        last_s = feat_df[extra_names[-1]].astype(float)
+        sample_cols = list(feat_df.columns[: min(30, alpha158_n)]) + extra_names[:-1]
+        for prev_c in sample_cols:
+            c_val = float(abs(last_s.corr(feat_df[prev_c].astype(float))))
+            if np.isfinite(c_val):
+                corr_max = max(corr_max, c_val)
 
-    dt_idx = z_df.index.get_level_values("datetime")
+    # 3. 构造截面标准化 5 日收益目标，并严格在 Train 窗口内切分 Fit / EarlyStop（Valid 与 Test 100% 样本外无泄露）
+    y_grp = label_5d.groupby(level="datetime", group_keys=False)
+    y_z = ((label_5d - y_grp.transform("mean")) / y_grp.transform("std").replace(0.0, np.nan)).clip(-3.0, 3.0)
+
+    dt_idx = feat_df.index.get_level_values("datetime")
     tr_start = pd.Timestamp(train_win["start"])
-    tr_end = pd.Timestamp(train_win["end"]) - pd.Timedelta(days=8)  # 留出 5 个交易日缓冲，杜绝 5日标签跨界泄露到 Valid
-    tr_mask = (dt_idx >= tr_start) & (dt_idx <= tr_end) & df[label_5d].notna()
+    tr_end = pd.Timestamp(train_win["end"]) - pd.Timedelta(days=8)  # 留 5 交易日缓冲，杜绝 5 日标签跨界泄露到 Valid
+    es_start = tr_end - pd.Timedelta(days=180)  # Train 末尾半年用作 LightGBM 早停集
 
-    learned_weights: dict[str, float] = {}
-    if int(tr_mask.sum()) >= 500:
-        X_tr = z_df.loc[tr_mask].values
-        y_tr = df.loc[tr_mask, label_5d].clip(-0.30, 0.30).values
-        ridge = Ridge(alpha=1000.0, fit_intercept=True)
-        ridge.fit(X_tr, y_tr)
-        raw_score = pd.Series(ridge.predict(z_df.values), index=z_df.index, dtype=float)
-        coef_norm = float(np.sum(np.abs(ridge.coef_))) or 1.0
-        for f_meta, coef in zip(spec["factors"], ridge.coef_):
-            learned_weights[f_meta.get("id", f_meta["expression"])] = round(float(coef / coef_norm), 4)
-    else:
-        w_sum = sum(abs(w) for w in weights) or 1.0
-        raw_score = pd.Series(0.0, index=z_df.index, dtype=float)
-        for col, w in zip(factor_cols, weights):
-            raw_score = raw_score + z_df[col] * (w / w_sum)
+    fit_mask = (dt_idx >= tr_start) & (dt_idx < es_start) & y_z.notna()
+    es_mask = (dt_idx >= es_start) & (dt_idx <= tr_end) & y_z.notna()
 
-    # 严格因果 5 日 EMA 信号平滑：只使用过去与当日信号，有效压降无效换手与交易摩擦
+    model = lgb.LGBMRegressor(
+        objective="regression",
+        learning_rate=0.04,
+        num_leaves=31,
+        max_depth=6,
+        subsample=0.8,
+        subsample_freq=1,
+        colsample_bytree=0.7,
+        min_child_samples=80,
+        reg_alpha=1.0,
+        reg_lambda=10.0,
+        n_estimators=400,
+        random_state=42,
+        n_jobs=-1,
+        verbose=-1,
+    )
+    model.fit(
+        feat_df.loc[fit_mask],
+        y_z.loc[fit_mask],
+        eval_set=[(feat_df.loc[es_mask], y_z.loc[es_mask])],
+        callbacks=[lgb.early_stopping(stopping_rounds=30, verbose=False)],
+    )
+
+    raw_score = pd.Series(model.predict(feat_df), index=feat_df.index, dtype=float)
+
+    # 提取前 8 个最重要特征及 S4 因子重要性（供报告展示特征贡献）
+    importances = dict(zip(feat_df.columns, [int(x) for x in model.feature_importances_]))
+    top_feats = dict(sorted(importances.items(), key=lambda kv: kv[1], reverse=True)[:8])
+    s4_imp = {k: importances.get(k, 0) for k in extra_names}
+
+    # 4. 严格因果 5 日 EMA 信号平滑：压降无效换手与交易摩擦
     ema_span = int(spec.get("signal_ema_span", 5))
     if ema_span > 1:
         score = raw_score.groupby(level="instrument", group_keys=False).transform(
@@ -157,6 +207,7 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
     else:
         score = raw_score
 
+    # 5. 叠加 AlphaTrace 严格 PIT 红蓝对抗风控掩码
     if sig_map:
         dates_idx = score.index.get_level_values("datetime")
         inst_idx = score.index.get_level_values("instrument")
@@ -166,17 +217,13 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
             adj.append(-1e9 if veto else float(sc) * mult)
         score = pd.Series(adj, index=score.index, dtype=float)
 
-    class AlphaTraceVetoStrategy(TopkDropoutStrategy):
-        def generate_trade_decision(self, execute_result=None):
-            return super().generate_trade_decision(execute_result)
-
     splits_out: dict[str, Any] = {}
     for sp in spec["splits"]:
         s_dt, e_dt = sp["start"], sp["end"]
         s_ts, e_ts = pd.Timestamp(s_dt), pd.Timestamp(e_dt)
         sub_score = score.loc[(score.index.get_level_values("datetime") >= s_ts)
                               & (score.index.get_level_values("datetime") <= e_ts)]
-        sub_label = df[label_1d].loc[sub_score.index]
+        sub_label = label_1d.loc[sub_score.index]
 
         # 计算 IC / RankIC / ICIR
         ics, rank_ics = [], []
@@ -225,7 +272,7 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
             {"date": str(d)[:10], "nav": round(float(n), 4), "bench": round(float(b), 4)}
             for d, n, b in zip(nav.index[::step], nav.values[::step], bench_nav.values[::step])
         ]
-        # 使用复利净值计算年化收益与最大回撤（避免 Qlib 默认 mode="sum" 导致回撤超过 100%）
+        # 复利净值计算年化收益与最大回撤
         n_days = max(len(nav), 1)
         total_ret = float(nav.iloc[-1]) - 1.0 if len(nav) else 0.0
         bench_total = float(bench_nav.iloc[-1]) - 1.0 if len(bench_nav) else 0.0
@@ -254,12 +301,20 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
         }
     return {
         "engine": "qlib_subprocess",
-        "strategy_name": spec.get("strategy_name", "AlphaTraceVetoStrategy"),
+        "strategy_name": spec.get("strategy_name", "Alpha158 + LightGBM"),
         "splits": splits_out,
-        "factor_stats": [{"max_corr_with_existing": round(corr_max, 4), "learned_weights": learned_weights}],
+        "factor_stats": [{
+            "alpha158_count": alpha158_n,
+            "s4_extra_count": len(extra_names),
+            "total_features": feat_df.shape[1],
+            "best_iteration": int(getattr(model, "best_iteration_", 0) or 0),
+            "max_corr_with_existing": round(corr_max, 4),
+            "top_feature_importance": top_feats,
+            "s4_feature_importance": s4_imp,
+        }],
         "notes": [
-            f"使用真实 pyqlib ({spec['provider_uri']}) CSI300 执行回测（Top{spec.get('topk', 30)}/Drop{spec.get('n_drop', 3)}，"
-            f"Train-only Ridge 5日目标拟合 + {ema_span}日因果EMA平滑）。"
+            f"使用真实 pyqlib Alpha158 ({alpha158_n}因子) + {len(extra_names)}个S4进化因子 + LightGBM (Train内早停, "
+            f"best_iter={getattr(model, 'best_iteration_', 0)}) + {ema_span}日因果EMA + CSI300 Top{spec.get('topk', 30)}/Drop{spec.get('n_drop', 3)}。"
         ],
     }
 

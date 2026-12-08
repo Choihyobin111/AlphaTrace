@@ -152,17 +152,17 @@ def run_ablation(
 
     strategies: dict[str, BacktestReport] = {}
     if isinstance(backend, QlibSubprocessBackend):
-        log("2/4 调用独立 Qlib 子进程运行 Baseline vs AlphaTrace Veto…")
+        log("2/4 调用独立 Qlib 子进程运行 Alpha158+LightGBM Baseline vs AlphaTrace Veto…")
         strategies["baseline_quant"] = backend.run_backtest(
-            BASELINE_FACTORS, splits=splits, signals=None, strategy_name="Pure Qlib Baseline (TopkDropout)"
+            BASELINE_FACTORS, splits=splits, signals=None, strategy_name="Qlib Alpha158 + LightGBM (基线)"
         )
         strategies["alphatrace_veto"] = backend.run_backtest(
-            BASELINE_FACTORS, splits=splits, signals=signals, strategy_name="Qlib + AlphaTrace 红蓝对抗风控"
+            BASELINE_FACTORS, splits=splits, signals=signals, strategy_name="Alpha158 + LightGBM + AlphaTrace 风控"
         )
         if active_factors and [f.expression for f in active_factors] != [f.expression for f in BASELINE_FACTORS]:
-            log("3/4 运行 S4 AutoResearch 进化因子库 + AlphaTrace 组合…")
+            log("3/4 运行 Alpha158 + S4 AutoResearch 进化因子 + LightGBM + AlphaTrace 融合…")
             strategies["evolved_quantamental"] = backend.run_backtest(
-                active_factors, splits=splits, signals=signals, strategy_name="S4 进化因子 + AlphaTrace 融合"
+                active_factors, splits=splits, signals=signals, strategy_name="Alpha158 + S4 进化因子 + LightGBM + AlphaTrace"
             )
     else:
         log("2/4 在内置因果 A 股模拟器上计算 Baseline 与 AlphaTrace 风控过滤回测…")
