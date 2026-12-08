@@ -68,24 +68,27 @@ def _normalize_qlib_expr(expr: str) -> tuple[str, bool]:
             s = s[9:-1].strip()
             continue
         break
+    # 原生 pyqlib 表达式引擎不支持对算子直接取一元负号 `-Op(...)`，统一改写为 `-1 * (...)`
+    if s.startswith("-") and not s.startswith("-1 *") and not s[1:2].isdigit():
+        s = f"-1 * ({s[1:].strip()})"
     return s, need_rank
 
 
 CLASSIC_CN_FACTORS: list[tuple[str, str]] = [
-    ("CN_REV5", "-($close / Ref($close, 5) - 1)"),
-    ("CN_REV10", "-($close / Ref($close, 10) - 1)"),
+    ("CN_REV5", "1 - $close / Ref($close, 5)"),
+    ("CN_REV10", "1 - $close / Ref($close, 10)"),
     ("CN_MOM20", "Ref($close, 1) / Ref($close, 20) - 1"),
     ("CN_MOM60", "Ref($close, 5) / Ref($close, 60) - 1"),
-    ("CN_VOL10", "-Std($close / Ref($close, 1) - 1, 10)"),
-    ("CN_VOL20", "-Std($close / Ref($close, 1) - 1, 20)"),
-    ("CN_VOL60", "-Std($close / Ref($close, 1) - 1, 60)"),
+    ("CN_VOL10", "-1 * Std($close / Ref($close, 1) - 1, 10)"),
+    ("CN_VOL20", "-1 * Std($close / Ref($close, 1) - 1, 20)"),
+    ("CN_VOL60", "-1 * Std($close / Ref($close, 1) - 1, 60)"),
     ("CN_VMA5", "$volume / (Mean($volume, 5) + 1)"),
     ("CN_VMA20", "$volume / (Mean($volume, 20) + 1)"),
-    ("CN_VSTD20", "-Std($volume, 20) / (Mean($volume, 20) + 1)"),
+    ("CN_VSTD20", "-1 * Std($volume, 20) / (Mean($volume, 20) + 1)"),
     ("CN_CORR10", "Corr($close, $volume, 10)"),
     ("CN_CORR20", "Corr($close, $volume, 20)"),
     ("CN_INTRADAY", "($close - $open) / ($open + 1e-12)"),
-    ("CN_AMP", "-($high - $low) / ($open + 1e-12)"),
+    ("CN_AMP", "($low - $high) / ($open + 1e-12)"),
     ("CN_MA5_20", "Mean($close, 5) / (Mean($close, 20) + 1e-12) - 1"),
     ("CN_MA10_60", "Mean($close, 10) / (Mean($close, 60) + 1e-12) - 1"),
 ]
