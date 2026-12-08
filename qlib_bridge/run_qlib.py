@@ -71,27 +71,54 @@ def _normalize_qlib_expr(expr: str) -> tuple[str, bool]:
     return s, need_rank
 
 
-def _load_alpha158_cached(provider_uri: str, start_all: str, end_all: str):
-    """加载沪深 300 完整 Alpha158 (158 因子) + 1日/5日标签，并缓存至 /tmp 避免重复计算。"""
+CLASSIC_CN_FACTORS: list[tuple[str, str]] = [
+    ("CN_REV5", "-($close / Ref($close, 5) - 1)"),
+    ("CN_REV10", "-($close / Ref($close, 10) - 1)"),
+    ("CN_MOM20", "Ref($close, 1) / Ref($close, 20) - 1"),
+    ("CN_MOM60", "Ref($close, 5) / Ref($close, 60) - 1"),
+    ("CN_VOL10", "-Std($close / Ref($close, 1) - 1, 10)"),
+    ("CN_VOL20", "-Std($close / Ref($close, 1) - 1, 20)"),
+    ("CN_VOL60", "-Std($close / Ref($close, 1) - 1, 60)"),
+    ("CN_VMA5", "$volume / (Mean($volume, 5) + 1)"),
+    ("CN_VMA20", "$volume / (Mean($volume, 20) + 1)"),
+    ("CN_VSTD20", "-Std($volume, 20) / (Mean($volume, 20) + 1)"),
+    ("CN_CORR10", "Corr($close, $volume, 10)"),
+    ("CN_CORR20", "Corr($close, $volume, 20)"),
+    ("CN_INTRADAY", "($close - $open) / ($open + 1e-12)"),
+    ("CN_AMP", "-($high - $low) / ($open + 1e-12)"),
+    ("CN_MA5_20", "Mean($close, 5) / (Mean($close, 20) + 1e-12) - 1"),
+    ("CN_MA10_60", "Mean($close, 10) / (Mean($close, 60) + 1e-12) - 1"),
+]
+
+
+def _load_alpha_cached(provider_uri: str, start_all: str, end_all: str, kind: str = "alpha158"):
+    """加载沪深 300 官方 Alpha158 / Alpha360 / ClassicCN + 1日/5日标签，并缓存至 /tmp 避免重复计算。"""
     import numpy as np
     import pandas as pd
-    from qlib.contrib.data.loader import Alpha158DL
+    from qlib.contrib.data.loader import Alpha158DL, Alpha360DL
     from qlib.data import D
 
-    cache_key = hashlib.md5(f"{provider_uri}|csi300|{start_all}|{end_all}".encode()).hexdigest()[:12]
-    cache_path = Path("/tmp") / f"alphatrace_alpha158_{cache_key}.parquet"
+    cache_key = hashlib.md5(f"{provider_uri}|csi300|{kind}|{start_all}|{end_all}".encode()).hexdigest()[:12]
+    cache_path = Path("/tmp") / f"alphatrace_{kind}_{cache_key}.parquet"
     if cache_path.exists():
         return pd.read_parquet(cache_path)
 
     instruments = D.instruments("csi300")
-    a158_fields, a158_names = Alpha158DL.get_feature_config()
+    if kind == "alpha360":
+        fields, names = Alpha360DL.get_feature_config()
+    elif kind == "classic_cn":
+        names = [n for n, _ in CLASSIC_CN_FACTORS]
+        fields = [e for _, e in CLASSIC_CN_FACTORS]
+    else:
+        fields, names = Alpha158DL.get_feature_config()
+
     df = D.features(
         instruments,
-        a158_fields + ["Ref($close, -1)/$close - 1", "Ref($close, -5)/$close - 1"],
+        list(fields) + ["Ref($close, -1)/$close - 1", "Ref($close, -5)/$close - 1"],
         start_time=start_all,
         end_time=end_all,
     )
-    df.columns = list(a158_names) + ["__label_1d__", "__label_5d__"]
+    df.columns = list(names) + ["__label_1d__", "__label_5d__"]
     for c in df.columns:
         df[c] = df[c].astype(np.float32)
     try:
@@ -110,7 +137,8 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
     from qlib.config import REG_CN
     from qlib.contrib.evaluate import risk_analysis
     from qlib.data import D
-    from sklearn.linear_model import Ridge
+    from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
+    from sklearn.linear_model import ElasticNet, Ridge
     from sklearn.neural_network import MLPRegressor
 
     qlib.init(provider_uri=spec["provider_uri"], region=REG_CN)
@@ -125,23 +153,24 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
     start_all = min(all_starts + [train_win["start"]])
     end_all = max(all_ends + [train_win["end"]])
 
-    # 1. 加载官方 Qlib Alpha158（158 个量价特征）+ 1日/5日标签
-    base_df = _load_alpha158_cached(spec["provider_uri"], start_all, end_all)
+    # 1. 加载选定的基础因子库 + 1日/5日标签
+    base_kind = factor_set if factor_set in ("alpha360", "classic_cn") else "alpha158"
+    base_df = _load_alpha_cached(spec["provider_uri"], start_all, end_all, kind=base_kind)
     label_1d = base_df["__label_1d__"].astype(float)
     label_5d = base_df["__label_5d__"].astype(float)
-    all_a158 = base_df.drop(columns=["__label_1d__", "__label_5d__"])
+    all_base = base_df.drop(columns=["__label_1d__", "__label_5d__"])
 
-    if factor_set == "alpha158":
-        feat_df = all_a158.copy()
+    if factor_set in ("alpha158", "alpha360", "classic_cn"):
+        feat_df = all_base.copy()
     elif factor_set == "alpha158_lite":
         # 精选 36 个低共线代表性量价因子（K线形态 + 动量 + 波动 + 量价相关性）
-        step_cols = list(all_a158.columns[::4])[:36]
-        feat_df = all_a158[step_cols].copy()
+        step_cols = list(all_base.columns[::4])[:36]
+        feat_df = all_base[step_cols].copy()
     else:
-        feat_df = pd.DataFrame(index=all_a158.index)
+        feat_df = pd.DataFrame(index=all_base.index)
     alpha158_n = feat_df.shape[1]
 
-    # 2. 合并 S4 AutoResearch 新增进化因子（custom_only 模式下加载全部表达式因子；Alpha158 模式下排除 F-001/F-002 占位因子）
+    # 2. 合并 S4 AutoResearch 新增进化因子（custom_only 模式下加载全部表达式因子；其余模式下排除 F-001/F-002 占位因子）
     raw_factors = spec.get("factors", [])
     extra_factors = raw_factors if factor_set == "custom_only" else [f for f in raw_factors if f.get("id") not in ("F-001", "F-002")]
     corr_max = 0.0
@@ -151,7 +180,7 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
         extra_fields = [expr for expr, _ in normed]
         need_ranks = [nr for _, nr in normed]
         extra_raw = D.features(instruments, extra_fields, start_time=start_all, end_time=end_all)
-        extra_raw = extra_raw.reindex(all_a158.index)
+        extra_raw = extra_raw.reindex(all_base.index)
         for idx, (f_meta, col, nr) in enumerate(zip(extra_factors, extra_raw.columns, need_ranks)):
             col_name = f"S4_{f_meta.get('id', f'E{idx}')}"
             s_val = extra_raw[col].astype(float)
@@ -188,13 +217,52 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
     s4_imp: dict[str, float] = {}
 
     if model_type == "ridge":
-        X_all = feat_df.fillna(0.0).astype(np.float32)
+        X_all = feat_df.fillna(0.0).clip(-5.0, 5.0).astype(np.float32)
         ridge = Ridge(alpha=1000.0, fit_intercept=True)
         ridge.fit(X_all.loc[tr_all_mask].values, y_z.loc[tr_all_mask].values)
         raw_score = pd.Series(ridge.predict(X_all.values), index=feat_df.index, dtype=float)
         coefs = {c: round(float(abs(w)), 4) for c, w in zip(feat_df.columns, ridge.coef_)}
         top_feats = dict(sorted(coefs.items(), key=lambda kv: kv[1], reverse=True)[:8])
         s4_imp = {k: coefs.get(k, 0.0) for k in extra_names}
+    elif model_type == "elasticnet":
+        X_all = feat_df.fillna(0.0).clip(-5.0, 5.0).astype(np.float32)
+        enet = ElasticNet(alpha=0.01, l1_ratio=0.3, max_iter=500, random_state=42)
+        enet.fit(X_all.loc[tr_all_mask].values, y_z.loc[tr_all_mask].values)
+        raw_score = pd.Series(enet.predict(X_all.values), index=feat_df.index, dtype=float)
+        coefs = {c: round(float(abs(w)), 4) for c, w in zip(feat_df.columns, enet.coef_)}
+        top_feats = dict(sorted(coefs.items(), key=lambda kv: kv[1], reverse=True)[:8])
+        s4_imp = {k: coefs.get(k, 0.0) for k in extra_names}
+    elif model_type == "hgbr":
+        hgbr = HistGradientBoostingRegressor(
+            max_iter=200,
+            learning_rate=0.05,
+            max_leaf_nodes=31,
+            max_depth=6,
+            min_samples_leaf=80,
+            l2_regularization=10.0,
+            early_stopping=True,
+            validation_fraction=0.15,
+            n_iter_no_change=20,
+            random_state=42,
+        )
+        hgbr.fit(feat_df.loc[tr_all_mask].values, y_z.loc[tr_all_mask].values)
+        raw_score = pd.Series(hgbr.predict(feat_df.values), index=feat_df.index, dtype=float)
+        best_iter = int(getattr(hgbr, "n_iter_", 0) or 0)
+    elif model_type == "rf":
+        X_all = feat_df.fillna(0.0).clip(-5.0, 5.0).astype(np.float32)
+        rf = RandomForestRegressor(
+            n_estimators=100,
+            max_depth=8,
+            min_samples_leaf=60,
+            max_features="sqrt",
+            n_jobs=min(4, os.cpu_count() or 2),
+            random_state=42,
+        )
+        rf.fit(X_all.loc[tr_all_mask].values, y_z.loc[tr_all_mask].values)
+        raw_score = pd.Series(rf.predict(X_all.values), index=feat_df.index, dtype=float)
+        imps = {c: round(float(w), 4) for c, w in zip(feat_df.columns, rf.feature_importances_)}
+        top_feats = dict(sorted(imps.items(), key=lambda kv: kv[1], reverse=True)[:8])
+        s4_imp = {k: imps.get(k, 0.0) for k in extra_names}
     elif model_type == "mlp":
         X_all = feat_df.fillna(0.0).clip(-5.0, 5.0).astype(np.float32)
         mlp = MLPRegressor(

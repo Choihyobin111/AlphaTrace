@@ -136,8 +136,21 @@ def run_ablation(
     backend = get_backend(settings)
     splits = DEFAULT_SPLITS if include_test else DEFAULT_SPLITS[:2]
 
-    fs_label = {"alpha158": "Alpha158", "alpha158_lite": "Alpha158精选", "custom_only": "自进化因子库"}.get(factor_set, factor_set)
-    md_label = {"lightgbm": "LightGBM", "ridge": "Ridge", "mlp": "MLP"}.get(model_type, model_type)
+    fs_label = {
+        "alpha158": "Alpha158",
+        "alpha360": "Alpha360",
+        "alpha158_lite": "Alpha158精选",
+        "classic_cn": "A股经典16因子",
+        "custom_only": "自进化因子库",
+    }.get(factor_set, factor_set)
+    md_label = {
+        "lightgbm": "LightGBM",
+        "ridge": "Ridge",
+        "elasticnet": "ElasticNet",
+        "hgbr": "HistGBM",
+        "rf": "RandomForest",
+        "mlp": "MLP",
+    }.get(model_type, model_type)
 
     log("1/4 导出 AlphaTrace 档案与红蓝对抗严格 PIT 风控信号…")
     real_signals = export_agent_signals(deps.repo, open_alerts_fn)

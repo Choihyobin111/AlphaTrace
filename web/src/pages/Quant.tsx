@@ -16,14 +16,19 @@ const QUANT_GATE_ORDER: [string, string, string][] = [
 
 const FACTOR_SETS = [
   { id: "alpha158", label: "Qlib Alpha158（158 因子标准库）", desc: "涵盖 K 线形态、多周期动量、波动率与量价相关性，Qlib 官方工业级基线" },
+  { id: "alpha360", label: "Qlib Alpha360（360 原始时序库）", desc: "过去 60 日归一化 OHLCV+VWAP 全量时序特征，适合树模型与神经网络端到端学习" },
   { id: "alpha158_lite", label: "Alpha158 精选核心（36 因子）", desc: "低共线代表性量价特征子集，兼顾预测精度与快速迭代" },
+  { id: "classic_cn", label: "A 股经典量价风格库（16 因子）", desc: "短期反转、中期动量、特质低波、量价背离与均线趋势，强金融解释性且运行极快" },
   { id: "custom_only", label: "仅自进化表达式因子库", desc: "纯由 AutoResearch 进化生成的因果表达式组成，便于观测单因子边际贡献" },
 ] as const;
 
 const MODEL_TYPES = [
-  { id: "lightgbm", label: "LightGBM（梯度提升树）", desc: "非线性截面排序回归，Train 末尾半年早停防过拟合（推荐）" },
-  { id: "ridge", label: "Ridge（L2 正则岭回归）", desc: "高正则线性组合，方差极低、各因子权重完全可解释" },
-  { id: "mlp", label: "MLP（多层感知机）", desc: "双隐层神经网络（64-32），捕捉高阶因子交互特征" },
+  { id: "lightgbm", label: "LightGBM（梯度提升树 GBDT）", desc: "非线性截面排序回归，Train 末尾半年早停防过拟合（推荐）" },
+  { id: "hgbr", label: "HistGBM（直方图梯度提升）", desc: "scikit-learn 原生高速 GBDT，内置 L2 正则与早停，可与 LightGBM 横向对照" },
+  { id: "rf", label: "RandomForest（随机森林）", desc: "Bagging 集成树模型，对金融高噪截面特征抗过拟合能力强" },
+  { id: "ridge", label: "Ridge（L2 正则岭回归）", desc: "强 L2 正则线性组合，方差极低、各因子权重完全可解释" },
+  { id: "elasticnet", label: "ElasticNet（L1+L2 弹性网）", desc: "兼具稀疏特征筛选与防多重共线性，适合 Alpha158/360 高维因子库" },
+  { id: "mlp", label: "MLP（双隐层神经网络 64-32）", desc: "前馈深度神经网络 + 早停，捕捉高阶非线性因子交互" },
 ] as const;
 
 const STRAT_COLORS: Record<string, string> = {
