@@ -14,66 +14,6 @@ const QUANT_GATE_ORDER: [string, string, string][] = [
   ["train_valid_consistency", "泛化一致", "Train 与 Valid 衰减不得突破阈值"],
 ];
 
-function NavCompareSvg({ strategies }: { strategies: AblationRun["strategies"] }) {
-  const keys = (["baseline_quant", "alphatrace_veto", "evolved_quantamental"] as const).filter((k) => strategies[k]);
-  if (!keys.length) return null;
-  const pickCurve = (k: string): SplitMetrics["nav_curve"] => {
-    const sp = strategies[k].splits.test ?? strategies[k].splits.valid;
-    return sp?.nav_curve ?? [];
-  };
-  const curves = keys.map((k) => ({ key: k, name: strategies[k].strategy_name, pts: pickCurve(k) })).filter((c) => c.pts.length >= 2);
-  if (!curves.length) return null;
-
-  const allVals = curves.flatMap((c) => c.pts.map((p) => p.nav));
-  const minY = Math.min(...allVals, 0.95);
-  const maxY = Math.max(...allVals, 1.05);
-  const spanY = Math.max(maxY - minY, 0.05);
-  const W = 680;
-  const H = 175;
-  const colors: Record<string, string> = {
-    baseline_quant: "#38bdf8",
-    alphatrace_veto: "#10b981",
-    evolved_quantamental: "#f59e0b",
-  };
-
-  const toPoly = (pts: SplitMetrics["nav_curve"]) =>
-    pts
-      .map((p, i) => {
-        const x = 16 + (i / Math.max(pts.length - 1, 1)) * (W - 32);
-        const y = H - 18 - ((p.nav - minY) / spanY) * (H - 36);
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(" ");
-
-  const first = curves[0].pts[0]?.date ?? "";
-  const last = curves[0].pts[curves[0].pts.length - 1]?.date ?? "";
-
-  return (
-    <div style={{ marginTop: 12 }}>
-      <div className="title-row" style={{ marginBottom: 6 }}>
-        <span className="small muted">样本外净值曲线对照（OOS Test 净值归一化，起点=1.00）</span>
-        <span style={{ marginLeft: "auto", display: "flex", gap: 12 }} className="small">
-          {curves.map((c) => (
-            <span key={c.key} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <i style={{ width: 10, height: 3, background: colors[c.key] ?? "#94a3b8", display: "inline-block" }} />
-              {c.name}
-            </span>
-          ))}
-        </span>
-      </div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="nav-chart">
-        <line x1="16" y1={H - 18 - ((1.0 - minY) / spanY) * (H - 36)} x2={W - 16} y2={H - 18 - ((1.0 - minY) / spanY) * (H - 36)} className="base" />
-        {curves.map((c) => (
-          <polyline key={c.key} fill="none" stroke={colors[c.key] ?? "#10b981"} strokeWidth="2.2" points={toPoly(c.pts)} />
-        ))}
-        <text x="16" y={H - 3}>{first}</text>
-        <text x={W - 92} y={H - 3}>{last}</text>
-        <text x="16" y="12">Max {maxY.toFixed(2)}</text>
-      </svg>
-    </div>
-  );
-}
-
 const FACTOR_SETS = [
   { id: "alpha158", label: "Qlib Alpha158（158 因子标准库）", desc: "涵盖 K 线形态、多周期动量、波动率与量价相关性，Qlib 官方工业级基线" },
   { id: "alpha158_lite", label: "Alpha158 精选核心（36 因子）", desc: "低共线代表性量价特征子集，兼顾预测精度与快速迭代" },
@@ -86,6 +26,241 @@ const MODEL_TYPES = [
   { id: "mlp", label: "MLP（多层感知机）", desc: "双隐层神经网络（64-32），捕捉高阶因子交互特征" },
 ] as const;
 
+const STRAT_COLORS: Record<string, string> = {
+  baseline_quant: "#38bdf8",
+  alphatrace_veto: "#10b981",
+  evolved_quantamental: "#f59e0b",
+};
+
+function fmtSigned(v: number, digits = 2, suffix = "") {
+  return `${v >= 0 ? "+" : ""}${v.toFixed(digits)}${suffix}`;
+}
+
+/** 图表 1：支持 Train / Valid / Test 切换 + 沪深 300 基准虚线的净值曲线对照 */
+function NavCompareSvg({ strategies, split }: { strategies: AblationRun["strategies"]; split: "train" | "valid" | "test" }) {
+  const keys = (["baseline_quant", "alphatrace_veto", "evolved_quantamental"] as const).filter((k) => strategies[k]?.splits?.[split]?.nav_curve?.length);
+  if (!keys.length) return null;
+  const curves = keys.map((k) => ({
+    key: k,
+    name: strategies[k].strategy_name,
+    pts: strategies[k].splits[split].nav_curve,
+  }));
+  const benchPts = curves[0].pts.filter((p) => typeof p.bench === "number");
+
+  const allVals = [
+    ...curves.flatMap((c) => c.pts.map((p) => p.nav)),
+    ...benchPts.map((p) => p.bench),
+  ];
+  const minY = Math.min(...allVals, 0.95);
+  const maxY = Math.max(...allVals, 1.05);
+  const spanY = Math.max(maxY - minY, 0.05);
+  const W = 700;
+  const H = 195;
+
+  const toPoly = (vals: number[]) =>
+    vals
+      .map((v, i) => {
+        const x = 36 + (i / Math.max(vals.length - 1, 1)) * (W - 52);
+        const y = H - 22 - ((v - minY) / spanY) * (H - 40);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+
+  const yOf = (v: number) => H - 22 - ((v - minY) / spanY) * (H - 40);
+  const first = curves[0].pts[0]?.date ?? "";
+  const last = curves[0].pts[curves[0].pts.length - 1]?.date ?? "";
+
+  return (
+    <div style={{ marginTop: 10 }}>
+      <div className="title-row" style={{ marginBottom: 6, flexWrap: "wrap", gap: 8 }}>
+        <span className="small muted">净值曲线对照（{split.toUpperCase()} 窗口，起点=1.00）</span>
+        <span style={{ marginLeft: "auto", display: "flex", gap: 12, flexWrap: "wrap" }} className="small">
+          {benchPts.length >= 2 && (
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "#94a3b8" }}>
+              <i style={{ width: 12, height: 0, borderTop: "2px dashed #94a3b8", display: "inline-block" }} />
+              沪深300基准 (SH000300)
+            </span>
+          )}
+          {curves.map((c) => (
+            <span key={c.key} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <i style={{ width: 10, height: 3, background: STRAT_COLORS[c.key] ?? "#94a3b8", display: "inline-block" }} />
+              {c.name}
+            </span>
+          ))}
+        </span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="nav-chart">
+        {[minY, 1.0, maxY].map((tick, idx) => (
+          <g key={idx}>
+            <line x1="36" y1={yOf(tick)} x2={W - 16} y2={yOf(tick)} className={tick === 1.0 ? "base" : ""} stroke="rgba(148,163,184,0.18)" strokeDasharray={tick === 1.0 ? "" : "3,3"} />
+            <text x="2" y={yOf(tick) + 3} fontSize="10" fill="#94a3b8">{tick.toFixed(2)}</text>
+          </g>
+        ))}
+        {benchPts.length >= 2 && (
+          <polyline fill="none" stroke="#94a3b8" strokeWidth="1.6" strokeDasharray="4,3" points={toPoly(benchPts.map((p) => p.bench))} />
+        )}
+        {curves.map((c) => (
+          <polyline key={c.key} fill="none" stroke={STRAT_COLORS[c.key] ?? "#10b981"} strokeWidth="2.3" points={toPoly(c.pts.map((p) => p.nav))} />
+        ))}
+        <text x="36" y={H - 4} fontSize="10" fill="#94a3b8">{first}</text>
+        <text x={W - 76} y={H - 4} fontSize="10" fill="#94a3b8">{last}</text>
+      </svg>
+    </div>
+  );
+}
+
+/** 图表 2：四联核心指标分组柱状图（RankIC / 年化收益 / 夏普比率 / 最大回撤） */
+function MetricsBarGrid({ strategies, split }: { strategies: AblationRun["strategies"]; split: "train" | "valid" | "test" }) {
+  const keys = (["baseline_quant", "alphatrace_veto", "evolved_quantamental"] as const).filter((k) => strategies[k]?.splits?.[split]);
+  if (!keys.length) return null;
+
+  const panels: { title: string; get: (m: SplitMetrics) => number; fmt: (v: number) => string; lowerBetter?: boolean }[] = [
+    { title: "RankIC（排序预测力）", get: (m) => m.rank_ic, fmt: (v) => v.toFixed(4) },
+    { title: "年化收益率 (%)", get: (m) => m.annual_return_pct, fmt: (v) => fmtSigned(v, 2, "%") },
+    { title: "夏普比率 (Sharpe)", get: (m) => m.sharpe, fmt: (v) => v.toFixed(3) },
+    { title: "最大回撤 (%) · 越低越好", get: (m) => m.max_drawdown_pct, fmt: (v) => `${v.toFixed(2)}%`, lowerBetter: true },
+  ];
+
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10, marginTop: 12 }}>
+      {panels.map((p) => {
+        const items = keys.map((k) => ({
+          key: k,
+          label: k === "baseline_quant" ? "纯基线" : k === "alphatrace_veto" ? "+红蓝风控" : "+S4进化融合",
+          val: p.get(strategies[k].splits[split]),
+        }));
+        const maxAbs = Math.max(...items.map((x) => Math.abs(x.val)), 0.001);
+        return (
+          <div key={p.title} style={{ padding: 10, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+            <div className="small" style={{ fontWeight: 600, marginBottom: 8 }}>{p.title}</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+              {items.map((it) => {
+                const pct = Math.min(100, Math.max(4, (Math.abs(it.val) / maxAbs) * 100));
+                const color = STRAT_COLORS[it.key] ?? "#38bdf8";
+                return (
+                  <div key={it.key}>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 2 }}>
+                      <span className="muted">{it.label}</span>
+                      <strong>{p.fmt(it.val)}</strong>
+                    </div>
+                    <div style={{ height: 7, background: "rgba(148,163,184,0.16)", borderRadius: 4, overflow: "hidden" }}>
+                      <div style={{ width: `${pct}%`, height: "100%", background: color, borderRadius: 4 }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** 图表 3：模型 Top 特征重要性横向条形图（高亮显示 S4 自进化新增因子） */
+function FeatureImportanceCard({ strategies }: { strategies: AblationRun["strategies"] }) {
+  const rep = strategies.evolved_quantamental ?? strategies.alphatrace_veto ?? strategies.baseline_quant;
+  const stat = (rep?.factor_stats?.[0] ?? {}) as Record<string, unknown>;
+  const topMap = (stat.top_feature_importance ?? {}) as Record<string, number>;
+  const s4Map = (stat.s4_feature_importance ?? {}) as Record<string, number>;
+  const entries = Object.entries(topMap);
+  const s4Entries = Object.entries(s4Map);
+  if (!entries.length && !s4Entries.length) return null;
+
+  const merged = [...entries];
+  for (const [k, v] of s4Entries) {
+    if (!merged.some(([mk]) => mk === k)) merged.push([k, v]);
+  }
+  const maxVal = Math.max(...merged.map(([, v]) => Number(v) || 0), 1);
+
+  return (
+    <div style={{ marginTop: 12, padding: 12, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+      <div className="title-row" style={{ marginBottom: 8 }}>
+        <strong className="small">模型 Top 特征重要性分布（{String(stat.model_type ?? "lightgbm").toUpperCase()}）</strong>
+        <span className="small muted">
+          总特征 {String(stat.total_features ?? "-")} 个（基础库 {String(stat.alpha158_count ?? "-")} + 自进化 {String(stat.s4_extra_count ?? 0)}）
+          {Number(stat.best_iteration) > 0 ? ` · 早停迭代 ${stat.best_iteration} 轮` : ""}
+        </span>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 8 }}>
+        {merged.map(([name, val]) => {
+          const isS4 = name.startsWith("S4_");
+          const pct = Math.min(100, Math.max(4, (Number(val) / maxVal) * 100));
+          return (
+            <div key={name}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 2 }}>
+                <span>
+                  <code>{name}</code>
+                  {isS4 && <span className="tag purple" style={{ marginLeft: 4, fontSize: 10 }}>S4新增</span>}
+                </span>
+                <strong>{val}</strong>
+              </div>
+              <div style={{ height: 6, background: "rgba(148,163,184,0.16)", borderRadius: 3, overflow: "hidden" }}>
+                <div style={{ width: `${pct}%`, height: "100%", background: isS4 ? "#f59e0b" : "#38bdf8", borderRadius: 3 }} />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** 图表 4：S4 AutoResearch 多轮进化轨迹图（Valid RankIC 与 夏普比率） */
+function EvoTrajectorySvg({ runs }: { runs: FactorEvoRun[] }) {
+  const ordered = [...runs].reverse().filter((r) => r.eval_splits?.cand?.valid && r.eval_splits?.base?.valid);
+  if (ordered.length < 2) return null;
+
+  const baseIc = ordered[0].eval_splits.base!.valid!.rank_ic;
+  const baseSh = ordered[0].eval_splits.base!.valid!.sharpe;
+  const ics = ordered.map((r) => r.eval_splits.cand!.valid!.rank_ic);
+  const shs = ordered.map((r) => r.eval_splits.cand!.valid!.sharpe);
+
+  const renderChart = (title: string, vals: number[], baseVal: number, digits: number) => {
+    const minV = Math.min(...vals, baseVal) - 0.005;
+    const maxV = Math.max(...vals, baseVal) + 0.005;
+    const span = Math.max(maxV - minV, 0.01);
+    const W = 330;
+    const H = 120;
+    const xAt = (i: number) => 38 + (i / Math.max(vals.length - 1, 1)) * (W - 58);
+    const yAt = (v: number) => H - 20 - ((v - minV) / span) * (H - 36);
+    const pts = vals.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
+    return (
+      <div style={{ padding: 10, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+        <div className="small" style={{ fontWeight: 600, marginBottom: 4 }}>{title}（虚线=基线 {baseVal.toFixed(digits)}）</div>
+        <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: 120, display: "block" }}>
+          <line x1="38" y1={yAt(baseVal)} x2={W - 14} y2={yAt(baseVal)} stroke="#94a3b8" strokeDasharray="4,3" strokeWidth="1.2" />
+          <polyline fill="none" stroke="#38bdf8" strokeWidth="2" points={pts} />
+          {ordered.map((r, i) => {
+            const passed = r.status !== "rejected";
+            const x = xAt(i);
+            const y = yAt(vals[i]);
+            return (
+              <g key={r.run_id}>
+                <circle cx={x} cy={y} r="4.5" fill={passed ? "#10b981" : "#ef4444"} />
+                <text x={x} y={y - 7} fontSize="9" textAnchor="middle" fill="#cbd5e1">{vals[i].toFixed(digits)}</text>
+                <text x={x} y={H - 5} fontSize="9" textAnchor="middle" fill="#94a3b8">R{i + 1}</text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    );
+  };
+
+  return (
+    <div style={{ marginTop: 12 }}>
+      <div className="title-row" style={{ marginBottom: 6 }}>
+        <span className="small muted">AutoResearch 进化轨迹（绿点=过六道门控，红点=门控拦截）</span>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 10 }}>
+        {renderChart("Valid RankIC 迭代轨迹", ics, baseIc, 4)}
+        {renderChart("Valid 夏普比率迭代轨迹", shs, baseSh, 3)}
+      </div>
+    </div>
+  );
+}
+
 export default function Quant() {
   const [ov, setOv] = useState<QuantOverview | null>(null);
   const [busy, setBusy] = useState("");
@@ -93,6 +268,8 @@ export default function Quant() {
   const [error, setError] = useState("");
   const [sigBanner, setSigBanner] = useState("");
   const [selectedRun, setSelectedRun] = useState<FactorEvoRun | null>(null);
+  const [selectedAblId, setSelectedAblId] = useState<string>("");
+  const [chartSplit, setChartSplit] = useState<"train" | "valid" | "test">("test");
   const [rbReason, setRbReason] = useState("");
   const [showRb, setShowRb] = useState(false);
   const [factorSet, setFactorSet] = useState<string>("alpha158");
@@ -101,6 +278,7 @@ export default function Quant() {
   const load = useCallback(() => {
     api.quant.overview().then((d) => {
       setOv(d);
+      if (d.ablations.length) setSelectedAblId((prev) => (d.ablations.some((a) => a.run_id === prev) ? prev : d.ablations[0].run_id));
       if (d.runs.length && !selectedRun) setSelectedRun(d.runs[0]);
       else if (selectedRun) {
         const updated = d.runs.find((r) => r.run_id === selectedRun.run_id);
@@ -112,15 +290,16 @@ export default function Quant() {
   useEffect(() => {
     api.quant.overview().then((d) => {
       setOv(d);
+      if (d.ablations.length) setSelectedAblId(d.ablations[0].run_id);
       if (d.runs.length) setSelectedRun(d.runs[0]);
     }).catch((e) => setError((e as Error).message));
   }, []);
 
   useAskContext({
-    title: "Qlib 融合量化实验室",
+    title: "Qlib 量化验证实验室",
     suggestions: [
-      "AlphaTrace 的红蓝对抗信号如何在 Qlib TopkDropoutStrategy 中避免接飞刀？",
-      "S4 AutoResearch 为什么在进化阶段严格禁止访问 Test 测试集？",
+      "AlphaTrace 的红蓝对抗信号如何在 Qlib TopkDropoutStrategy 中避免基本面陷阱？",
+      "AutoResearch 为什么在进化阶段严格禁止访问 Test 测试集？",
     ],
   }, []);
 
@@ -175,7 +354,13 @@ export default function Quant() {
     setBusy("");
   };
 
-  const latestAbl = ov?.ablations?.[0] ?? null;
+  const latestAbl = ov?.ablations.find((a) => a.run_id === selectedAblId) ?? ov?.ablations?.[0] ?? null;
+
+  // 提取当前消融实验的样本外 KPI 对比（红蓝风控 vs 纯基线）
+  const baseSplit = latestAbl?.strategies?.baseline_quant?.splits?.[chartSplit];
+  const vetoSplit = latestAbl?.strategies?.alphatrace_veto?.splits?.[chartSplit];
+  const evoSplit = latestAbl?.strategies?.evolved_quantamental?.splits?.[chartSplit];
+  const ablStat = ((latestAbl?.strategies?.evolved_quantamental ?? latestAbl?.strategies?.baseline_quant)?.factor_stats?.[0] ?? {}) as Record<string, unknown>;
 
   return (
     <>
@@ -248,7 +433,7 @@ export default function Quant() {
               </div>
 
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
-                <span className="tag">股票池：沪深 300 (CSI300)</span>
+                <span className="tag">数据集：A 股沪深 300 动态成分股 (CSI300)</span>
                 <span className="tag">组合：Top30 / Drop3</span>
                 <span className="tag">信号平滑：5 日因果 EMA</span>
                 <span className="tag">费率：买 0.05% / 卖 0.15%</span>
@@ -266,17 +451,21 @@ export default function Quant() {
                 <div className="card table" style={{ marginTop: 12, padding: 0 }}>
                   <table>
                     <thead>
-                      <tr><th>因子 ID</th><th>名称</th><th>Qlib 因果表达式</th><th>经济学原理解释</th></tr>
+                      <tr><th>因子 ID</th><th>来源</th><th>名称</th><th>Qlib 因果表达式</th><th>经济学原理解释</th></tr>
                     </thead>
                     <tbody>
-                      {ov.active_asset.factors.map((f) => (
-                        <tr key={f.id}>
-                          <td><code>{f.id}</code></td>
-                          <td><strong>{f.name}</strong></td>
-                          <td><code style={{ fontSize: 12 }}>{f.expression}</code></td>
-                          <td className="small muted">{f.thesis}</td>
-                        </tr>
-                      ))}
+                      {ov.active_asset.factors.map((f) => {
+                        const isEvolved = f.id !== "F-001" && f.id !== "F-002";
+                        return (
+                          <tr key={f.id}>
+                            <td><code>{f.id}</code></td>
+                            <td><span className={`tag ${isEvolved ? "purple" : ""}`}>{isEvolved ? "S4自进化新增" : "基础种子"}</span></td>
+                            <td><strong>{f.name}</strong></td>
+                            <td><code style={{ fontSize: 12 }}>{f.expression}</code></td>
+                            <td className="small muted">{f.thesis}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -285,14 +474,80 @@ export default function Quant() {
 
             {/* 面板 1：多智能体风控消融实验与实盘交易指标对比 */}
             <section className="card">
-              <div className="title-row">
+              <div className="title-row" style={{ flexWrap: "wrap", gap: 8 }}>
                 <h3 style={{ margin: 0 }}>多智能体风控消融与实盘交易指标对比</h3>
-                {latestAbl && <span className="tag">{latestAbl.run_id} · 信号 {latestAbl.signal_count}（拦截 {latestAbl.veto_count}）</span>}
+                {ov.ablations.length > 1 && (
+                  <select
+                    value={selectedAblId}
+                    onChange={(e) => setSelectedAblId(e.target.value)}
+                    style={{ marginLeft: "auto", fontSize: 12 }}
+                  >
+                    {ov.ablations.map((a) => (
+                      <option key={a.run_id} value={a.run_id}>
+                        {a.run_id} · {a.engine} · {fmtTime(a.created_at)}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {latestAbl && (
+                  <div style={{ display: "flex", gap: 4 }}>
+                    {(["train", "valid", "test"] as const).map((sp) => (
+                      <button
+                        key={sp}
+                        className={chartSplit === sp ? "btn-primary" : ""}
+                        style={{ padding: "3px 10px", fontSize: 12 }}
+                        onClick={() => setChartSplit(sp)}
+                      >
+                        {sp.toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
+
               {!latestAbl ? (
-                <p className="muted" style={{ marginTop: 10 }}>还没有消融回测记录，点击右上角「运行 Qlib 消融实验」生成 Train/Valid/Test 完整对比表。</p>
+                <p className="muted" style={{ marginTop: 10 }}>还没有消融回测记录，点击右上角「运行消融实验」生成 Train/Valid/Test 完整对比表。</p>
               ) : (
                 <>
+                  {/* 本次实验元数据与配置摘要 */}
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+                    <span className="tag">实验 ID：{latestAbl.run_id}</span>
+                    <span className="tag green">数据集：沪深 300 (CSI300)</span>
+                    <span className="tag blue">
+                      因子库：{String(ablStat.factor_set ?? "alpha158").toUpperCase()}
+                      {ablStat.total_features ? `（${ablStat.alpha158_count ?? 0}基础 + ${ablStat.s4_extra_count ?? 0}自进化）` : ""}
+                    </span>
+                    <span className="tag purple">模型：{String(ablStat.model_type ?? "lightgbm").toUpperCase()}</span>
+                    <span className="tag">PIT 信号：{latestAbl.signal_count} 条（触发拦截 {latestAbl.veto_count} 条）</span>
+                  </div>
+
+                  {/* 4 张核心 KPI 提升对比卡 */}
+                  {baseSplit && (vetoSplit || evoSplit) && (() => {
+                    const cmp = vetoSplit ?? evoSplit!;
+                    const cmpName = vetoSplit ? "+红蓝风控" : "+S4进化";
+                    const dIc = cmp.rank_ic - baseSplit.rank_ic;
+                    const dAnn = cmp.annual_return_pct - baseSplit.annual_return_pct;
+                    const dSh = cmp.sharpe - baseSplit.sharpe;
+                    const dMdd = cmp.max_drawdown_pct - baseSplit.max_drawdown_pct;
+                    const kpis = [
+                      { label: `${chartSplit.toUpperCase()} RankIC`, val: cmp.rank_ic.toFixed(4), delta: `${fmtSigned(dIc, 4)} vs 基线`, good: dIc >= 0 },
+                      { label: `${chartSplit.toUpperCase()} 年化收益`, val: fmtSigned(cmp.annual_return_pct, 2, "%"), delta: `${fmtSigned(dAnn, 2, "%")} (${cmpName})`, good: dAnn >= 0 },
+                      { label: `${chartSplit.toUpperCase()} 夏普比率`, val: cmp.sharpe.toFixed(3), delta: `${fmtSigned(dSh, 3)} vs 基线`, good: dSh >= 0 },
+                      { label: `${chartSplit.toUpperCase()} 最大回撤 / 日换手`, val: `${cmp.max_drawdown_pct.toFixed(2)}% / ${cmp.daily_turnover_pct.toFixed(1)}%`, delta: `回撤 ${fmtSigned(dMdd, 2, "%")}`, good: dMdd <= 0 },
+                    ];
+                    return (
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10, marginTop: 12 }}>
+                        {kpis.map((k) => (
+                          <div key={k.label} style={{ padding: 12, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+                            <div className="small muted">{k.label}</div>
+                            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{k.val}</div>
+                            <div className={`small ${k.good ? "up" : "down"}`} style={{ marginTop: 2 }}>{k.delta}</div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+
                   {latestAbl.economics_narrative && (
                     <div className="impact-note" style={{ marginTop: 10 }}>
                       <strong className="small">经济学与风控归因分析</strong>
@@ -300,8 +555,16 @@ export default function Quant() {
                     </div>
                   )}
 
-                  <NavCompareSvg strategies={latestAbl.strategies} />
+                  {/* 图表 1：净值曲线对照（含沪深 300 基准） */}
+                  <NavCompareSvg strategies={latestAbl.strategies} split={chartSplit} />
 
+                  {/* 图表 2：四联核心指标分组柱状图 */}
+                  <MetricsBarGrid strategies={latestAbl.strategies} split={chartSplit} />
+
+                  {/* 图表 3：模型 Top 特征重要性 */}
+                  <FeatureImportanceCard strategies={latestAbl.strategies} />
+
+                  {/* 全窗口完整实盘指标表 */}
                   <div className="card table" style={{ marginTop: 12, padding: 0 }}>
                     <table>
                       <thead>
@@ -366,32 +629,44 @@ export default function Quant() {
                 <h3 style={{ margin: 0 }}>AutoResearch 因子自进化闭环</h3>
                 <span className="small muted">Valid 诊断 → 反思记忆生成因果因子 → 六道量化硬门控 → 审批发布 → 锁定 OOS 终测</span>
               </div>
+
+              {/* 图表 4：多轮进化轨迹 */}
+              {ov.runs.length >= 2 && <EvoTrajectorySvg runs={ov.runs} />}
+
               {!ov.runs.length ? (
                 <p className="muted" style={{ marginTop: 10 }}>暂无进化记录，点击右上角「运行一轮因子自进化」开始受控因子挖掘。</p>
               ) : (
                 <div style={{ display: "grid", gridTemplateColumns: "minmax(240px, 1fr) minmax(360px, 2fr)", gap: 14, marginTop: 12 }}>
                   <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    {ov.runs.map((r) => (
-                      <button
-                        key={r.run_id}
-                        onClick={() => setSelectedRun(r)}
-                        style={{
-                          textAlign: "left",
-                          padding: 10,
-                          border: selectedRun?.run_id === r.run_id ? "1px solid var(--action)" : "1px solid var(--border)",
-                          background: selectedRun?.run_id === r.run_id ? "var(--tint)" : "var(--panel-2)",
-                          borderRadius: 8,
-                        }}
-                      >
-                        <div className="title-row">
-                          <code className="small">{r.run_id}</code>
-                          <RunStatus s={r.status} />
-                          <span style={{ marginLeft: "auto" }}><GateDots gates={r.gates} /></span>
-                        </div>
-                        <div className="small" style={{ marginTop: 4, fontWeight: 600 }}>{r.candidate_factor.id} {r.candidate_factor.name}</div>
-                        <div className="small muted">{fmtTime(r.created_at)}</div>
-                      </button>
-                    ))}
+                    {ov.runs.map((r) => {
+                      const dIc = r.eval_splits?.cand?.valid && r.eval_splits?.base?.valid
+                        ? r.eval_splits.cand.valid.rank_ic - r.eval_splits.base.valid.rank_ic
+                        : null;
+                      return (
+                        <button
+                          key={r.run_id}
+                          onClick={() => setSelectedRun(r)}
+                          style={{
+                            textAlign: "left",
+                            padding: 10,
+                            border: selectedRun?.run_id === r.run_id ? "1px solid var(--action)" : "1px solid var(--border)",
+                            background: selectedRun?.run_id === r.run_id ? "var(--tint)" : "var(--panel-2)",
+                            borderRadius: 8,
+                          }}
+                        >
+                          <div className="title-row">
+                            <code className="small">{r.run_id}</code>
+                            <RunStatus s={r.status} />
+                            <span style={{ marginLeft: "auto" }}><GateDots gates={r.gates} /></span>
+                          </div>
+                          <div className="small" style={{ marginTop: 4, fontWeight: 600 }}>{r.candidate_factor.id} {r.candidate_factor.name}</div>
+                          <div className="small muted" style={{ display: "flex", justifyContent: "space-between", marginTop: 2 }}>
+                            <span>{fmtTime(r.created_at)}</span>
+                            {dIc !== null && <span className={dIc >= 0 ? "up" : "down"}>ΔRankIC {fmtSigned(dIc, 4)}</span>}
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
 
                   {selectedRun && (
@@ -399,6 +674,7 @@ export default function Quant() {
                       <div className="title-row">
                         <h4 style={{ margin: 0 }}>{selectedRun.candidate_factor.id} · {selectedRun.candidate_factor.name}</h4>
                         <RunStatus s={selectedRun.status} />
+                        <span className="tag" style={{ marginLeft: "auto" }}>基于因子库 v{selectedRun.base_version}</span>
                       </div>
                       <div style={{ marginTop: 8 }}>
                         <code style={{ fontSize: 12, display: "block", padding: 8, background: "var(--code)", borderRadius: 6 }}>
@@ -408,13 +684,37 @@ export default function Quant() {
                       <p className="small" style={{ marginTop: 8 }}><strong>Valid 诊断 ({selectedRun.diagnosis.primary_issue})：</strong>{selectedRun.diagnosis.summary}</p>
                       <p className="small"><strong>经济学原理：</strong>{selectedRun.candidate_factor.thesis}</p>
 
-                      {selectedRun.eval_splits.base?.valid && selectedRun.eval_splits.cand?.valid && (
-                        <div className="small muted" style={{ margin: "8px 0" }}>
-                          Valid 对比：RankIC {selectedRun.eval_splits.base.valid.rank_ic.toFixed(4)} → <strong>{selectedRun.eval_splits.cand.valid.rank_ic.toFixed(4)}</strong> ｜
-                          夏普 {selectedRun.eval_splits.base.valid.sharpe.toFixed(3)} → <strong>{selectedRun.eval_splits.cand.valid.sharpe.toFixed(3)}</strong> ｜
-                          日换手 {selectedRun.eval_splits.cand.valid.daily_turnover_pct.toFixed(2)}%
-                        </div>
-                      )}
+                      {/* 基线 vs 候选全指标及提升 Δ 对比表 */}
+                      {selectedRun.eval_splits.base?.valid && selectedRun.eval_splits.cand?.valid && (() => {
+                        const bv = selectedRun.eval_splits.base.valid!;
+                        const cv = selectedRun.eval_splits.cand.valid!;
+                        const rows = [
+                          { name: "Valid RankIC", b: bv.rank_ic.toFixed(4), c: cv.rank_ic.toFixed(4), d: fmtSigned(cv.rank_ic - bv.rank_ic, 4), good: cv.rank_ic >= bv.rank_ic },
+                          { name: "Valid 年化收益", b: fmtSigned(bv.annual_return_pct, 2, "%"), c: fmtSigned(cv.annual_return_pct, 2, "%"), d: fmtSigned(cv.annual_return_pct - bv.annual_return_pct, 2, "%"), good: cv.annual_return_pct >= bv.annual_return_pct },
+                          { name: "Valid 夏普比率", b: bv.sharpe.toFixed(3), c: cv.sharpe.toFixed(3), d: fmtSigned(cv.sharpe - bv.sharpe, 3), good: cv.sharpe >= bv.sharpe },
+                          { name: "Valid 最大回撤", b: `${bv.max_drawdown_pct.toFixed(2)}%`, c: `${cv.max_drawdown_pct.toFixed(2)}%`, d: fmtSigned(cv.max_drawdown_pct - bv.max_drawdown_pct, 2, "%"), good: cv.max_drawdown_pct <= bv.max_drawdown_pct },
+                          { name: "Valid 日换手率", b: `${bv.daily_turnover_pct.toFixed(2)}%`, c: `${cv.daily_turnover_pct.toFixed(2)}%`, d: fmtSigned(cv.daily_turnover_pct - bv.daily_turnover_pct, 2, "%"), good: cv.daily_turnover_pct <= bv.daily_turnover_pct },
+                        ];
+                        return (
+                          <div className="card table" style={{ margin: "10px 0", padding: 0 }}>
+                            <table>
+                              <thead>
+                                <tr><th>Valid 评估指标</th><th>基线 v{selectedRun.base_version}</th><th>加入 {selectedRun.candidate_factor.id} 后</th><th>边际提升 Δ</th></tr>
+                              </thead>
+                              <tbody>
+                                {rows.map((r) => (
+                                  <tr key={r.name}>
+                                    <td>{r.name}</td>
+                                    <td className="muted">{r.b}</td>
+                                    <td><strong>{r.c}</strong></td>
+                                    <td className={r.good ? "up" : "down"}><strong>{r.d}</strong></td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        );
+                      })()}
 
                       <GateGrid gates={selectedRun.gates} order={QUANT_GATE_ORDER} />
 
@@ -436,8 +736,8 @@ export default function Quant() {
                       {selectedRun.locked_test && (
                         <div className="banner ok" style={{ marginTop: 10 }}>
                           <strong>2025–2026 严格 OOS Test 终端验证（只读一次）：</strong>
-                          RankIC {selectedRun.locked_test.base.rank_ic.toFixed(4)} → {selectedRun.locked_test.cand.rank_ic.toFixed(4)} ·
-                          年化 {selectedRun.locked_test.base.annual_return_pct >= 0 ? "+" : ""}{selectedRun.locked_test.base.annual_return_pct.toFixed(2)}% → {selectedRun.locked_test.cand.annual_return_pct >= 0 ? "+" : ""}{selectedRun.locked_test.cand.annual_return_pct.toFixed(2)}% ·
+                          RankIC {selectedRun.locked_test.base.rank_ic.toFixed(4)} → {selectedRun.locked_test.cand.rank_ic.toFixed(4)}（{fmtSigned(selectedRun.locked_test.cand.rank_ic - selectedRun.locked_test.base.rank_ic, 4)}）·
+                          年化 {fmtSigned(selectedRun.locked_test.base.annual_return_pct, 2, "%")} → {fmtSigned(selectedRun.locked_test.cand.annual_return_pct, 2, "%")} ·
                           夏普 {selectedRun.locked_test.base.sharpe.toFixed(3)} → {selectedRun.locked_test.cand.sharpe.toFixed(3)} ·
                           回撤 {selectedRun.locked_test.base.max_drawdown_pct.toFixed(2)}% → {selectedRun.locked_test.cand.max_drawdown_pct.toFixed(2)}%
                         </div>
