@@ -38,6 +38,7 @@ def _summary_rows(strategies: dict[str, BacktestReport]) -> list[dict[str, Any]]
                 "strategy_key": strat_key,
                 "strategy": rep.strategy_name,
                 "split": sp_name,
+                "ic": sp.ic,
                 "rank_ic": sp.rank_ic,
                 "icir": sp.icir,
                 "annual_return_pct": sp.annual_return_pct,
@@ -46,6 +47,7 @@ def _summary_rows(strategies: dict[str, BacktestReport]) -> list[dict[str, Any]]
                 "max_drawdown_pct": sp.max_drawdown_pct,
                 "calmar": sp.calmar,
                 "daily_turnover_pct": sp.daily_turnover_pct,
+                "annual_turnover": sp.annual_turnover,
                 "veto_count": sp.veto_count,
             })
     return rows
@@ -96,14 +98,14 @@ def _write_markdown_report(run: AblationRun, reports_dir: Path) -> str:
         "",
         "## 2. 分窗口消融对比表（Train / Valid / Test）",
         "",
-        "| 策略 | 窗口 | RankIC | ICIR | 年化收益% | 超额收益% | 夏普 | 最大回撤% | 卡玛 | 日换手% | 拦截次数 |",
-        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| 策略 | 窗口 | IC | RankIC | ICIR | 年化收益% | 超额收益% | 夏普比率 | 最大回撤% | 卡玛比率 | 日换手% | 年化换手 | 拦截次数 |",
+        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for r in run.summary_table:
         lines.append(
-            f"| {r['strategy']} | {r['split']} | {r['rank_ic']:.4f} | {r['icir']:.3f} | "
+            f"| {r['strategy']} | {r['split']} | {r.get('ic', 0.0):.4f} | {r['rank_ic']:.4f} | {r['icir']:.3f} | "
             f"{r['annual_return_pct']:+.2f}% | {r['excess_return_pct']:+.2f}% | {r['sharpe']:.3f} | "
-            f"{r['max_drawdown_pct']:.2f}% | {r['calmar']:.3f} | {r['daily_turnover_pct']:.2f}% | {r['veto_count']} |"
+            f"{r['max_drawdown_pct']:.2f}% | {r['calmar']:.3f} | {r['daily_turnover_pct']:.2f}% | {r.get('annual_turnover', 0.0):.1f}x | {r['veto_count']} |"
         )
     lines.extend(["", "## 3. 典型交易推理与红蓝对抗风控日志（案例分析）", ""])
     for i, c in enumerate(run.case_logs, 1):
@@ -135,7 +137,10 @@ def run_ablation(
 
     panel, trap_events = generate_demo_panel()
     demo_signals = build_demo_agent_signals(panel, trap_events)
-    if len(real_insts) >= 3:
+    if isinstance(backend, QlibSubprocessBackend) and real_signals:
+        signals = real_signals
+        data_note = f"严格使用 Mongo 中 {len(real_signals)} 条真实 AlphaTrace 档案 PIT 风控信号（不混入合成演示信号，严格 as_of <= trade_date）。"
+    elif len(real_insts) >= 3:
         signals = real_signals + [s for s in demo_signals if s.instrument not in real_insts]
         data_note = f"信号由 {len(real_signals)} 条 Mongo 真实档案信号与演示对照信号共同组成（严格 PIT as_of <= trade_date）。"
     else:

@@ -259,8 +259,8 @@ export default function Quant() {
                     <table>
                       <thead>
                         <tr>
-                          <th>策略组别</th><th>窗口</th><th>RankIC</th><th>ICIR</th>
-                          <th>年化收益</th><th>超额收益</th><th>夏普</th><th>最大回撤</th><th>日换手</th><th>拦截</th>
+                          <th>策略组别</th><th>窗口</th><th>IC</th><th>RankIC</th><th>ICIR</th>
+                          <th>年化收益</th><th>超额收益</th><th>夏普比率</th><th>最大回撤</th><th>卡玛</th><th>日换手</th><th>年化换手</th><th>拦截</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -268,13 +268,16 @@ export default function Quant() {
                           <tr key={idx}>
                             <td><strong>{row.strategy}</strong></td>
                             <td><span className="tag">{row.split}</span></td>
+                            <td>{(row.ic ?? 0).toFixed(4)}</td>
                             <td>{row.rank_ic.toFixed(4)}</td>
                             <td>{row.icir.toFixed(3)}</td>
                             <td className={row.annual_return_pct >= 0 ? "up" : "down"}>{row.annual_return_pct >= 0 ? "+" : ""}{row.annual_return_pct.toFixed(2)}%</td>
                             <td>{row.excess_return_pct >= 0 ? "+" : ""}{row.excess_return_pct.toFixed(2)}%</td>
                             <td><strong>{row.sharpe.toFixed(3)}</strong></td>
                             <td>{row.max_drawdown_pct.toFixed(2)}%</td>
+                            <td>{row.calmar.toFixed(3)}</td>
                             <td>{row.daily_turnover_pct.toFixed(2)}%</td>
+                            <td>{(row.annual_turnover ?? row.daily_turnover_pct / 100 * 252).toFixed(1)}x</td>
                             <td>{row.veto_count}</td>
                           </tr>
                         ))}

@@ -16,7 +16,7 @@ from pymongo.errors import DuplicateKeyError
 
 from advisor.harness import Budget
 from advisor.quant.ablation import BASELINE_FACTORS, run_ablation
-from advisor.quant.engine import DEFAULT_SPLITS, LocalAShareBackend, generate_demo_panel
+from advisor.quant.engine import DEFAULT_SPLITS, LocalAShareBackend, QlibSubprocessBackend, generate_demo_panel, get_backend
 from advisor.quant.expressions import validate_expression
 from advisor.quant.models import (
     AblationRun,
@@ -252,26 +252,47 @@ def _propose_candidate(
                 "请根据 Valid 集诊断报告，提出 1 个严格因果的 Qlib 表达式因子用于改善组合。\n"
                 "可用字段：$close, $open, $high, $low, $volume, $vwap。\n"
                 "可用算子：Ref(x,d), Mean(x,d), Std(x,d), Max(x,d), Min(x,d), Delta(x,d), Sum(x,d), EMA(x,d), "
-                "Corr(x,y,d), Rank(x), Abs(x), Log(x), Sign(x), CSZScore(x)，窗口 d 必须为正整数 [1,250]。\n"
+                "Corr(x,y,d), Abs(x), Log(x), Sign(x)，窗口 d 必须为正整数 [1,250]（不要使用单参数 Rank(x) 或 CSZScore(x)，系统会自动做截面标准化）。\n"
                 "严禁使用负数窗口、严禁复杂常数堆砌，且必须给出清晰的经济学原理解释。"
             )
+            recent_runs = ledger.list_runs(limit=5)
+            history_lines: list[str] = []
+            for r in recent_runs:
+                cv = (r.eval_splits or {}).get("cand", {}).get("valid", {})
+                bv = (r.eval_splits or {}).get("base", {}).get("valid", {})
+                d_ic = float(cv.get("rank_ic", 0.0)) - float(bv.get("rank_ic", 0.0))
+                d_sh = float(cv.get("sharpe", 0.0)) - float(bv.get("sharpe", 0.0))
+                turn = float(cv.get("daily_turnover_pct", 0.0))
+                history_lines.append(
+                    f"- [{r.status}] {r.candidate_factor.name}: `{r.candidate_factor.expression}` | "
+                    f"ΔValidRankIC={d_ic:+.4f}, ΔSharpe={d_sh:+.3f}, 日换手={turn:.1f}% | "
+                    f"反馈={r.reject_reason or '通过全部六道门控'}"
+                )
+            history_block = "\n".join(history_lines) if history_lines else "（暂无历史试错记录）"
+
             user_prompt = (
-                f"当前激活因子：\n"
+                f"当前激活因子（后端采用严格 Train-only Ridge 拟合 5 日收益目标 + 5 日因果 EMA 平滑 + CSI300 Top30/Drop3）：\n"
                 + "\n".join(f"- {f.id} {f.name}: {f.expression}" for f in active_factors)
                 + f"\n\nValid 诊断：{diagnosis.primary_issue} - {diagnosis.summary}"
-                + f"\n已尝试过的方向哈希：{sorted(tried)[:8]}"
+                + f"\n\n历史进化反思日志（请吸取被拒教训，针对性修正 IC 衰减/换手/回撤问题，勿重复旧表达式）：\n{history_block}"
+                + f"\n已尝试过的方向：{sorted(tried)[:10]}"
             )
             h = deps.harness("quant-propose", "quick", date.today(), Budget(limits={"tokens": 60_000, "wall_clock_s": 120}),
                              node="quant_propose", principal="optimizer")
-            draft: FactorProposalDraft = h.llm("reason", sys_prompt, user_prompt, FactorProposalDraft, purpose="quant_s4_propose")
-            ok, _, _ = validate_expression(draft.expression)
-            d_key = f"S4:{draft.expression.strip()}"
-            if ok and draft.expression.strip() not in existing_exprs and d_key not in tried:
-                return (
-                    FactorItem(id=next_id, name=draft.name, expression=draft.expression.strip(), thesis=draft.thesis, weight=1.0),
-                    draft.hypothesis,
-                    draft.change_reason,
-                )
+            feedback = ""
+            for _attempt in range(3):
+                prompt_with_fb = user_prompt + (f"\n\n上一次生成未通过校验，请修正：{feedback}" if feedback else "")
+                draft: FactorProposalDraft = h.llm("reason", sys_prompt, prompt_with_fb, FactorProposalDraft, purpose="quant_s4_propose")
+                expr = draft.expression.strip()
+                ok, err_msg, _ = validate_expression(expr)
+                d_key = f"S4:{expr}"
+                if ok and expr not in existing_exprs and d_key not in tried:
+                    return (
+                        FactorItem(id=next_id, name=draft.name, expression=expr, thesis=draft.thesis, weight=1.0),
+                        draft.hypothesis,
+                        draft.change_reason,
+                    )
+                feedback = err_msg if not ok else f"表达式 `{expr}` 已存在或已尝试过，请换一个全新的因子思路"
     except Exception:
         pass
 
@@ -441,11 +462,17 @@ class QuantLab:
         base = self.ledger.active_asset()
         assert base is not None
         train_valid = DEFAULT_SPLITS[:2]  # 物理隔离：绝不传入 Test 集
-        panel, _ = generate_demo_panel()
+        backend = get_backend()
+        use_qlib = isinstance(backend, QlibSubprocessBackend)
 
-        log(f"1/4 评估当前基线因子库 v{base.version} 在 Train/Valid 的表现…")
-        base_score, _, _ = self.sim.compute_composite_score(panel, base.factors, valid_window=train_valid[1])
-        base_rep = self.sim.run_backtest(panel, base_score, splits=train_valid, strategy_name=f"v{base.version} 基线")
+        if use_qlib:
+            log(f"1/4 使用真实 pyqlib 评估当前基线因子库 v{base.version} 在 Train/Valid 的表现…")
+            base_rep = backend.run_backtest(base.factors, splits=train_valid, strategy_name=f"v{base.version} 基线")
+        else:
+            panel, _ = generate_demo_panel()
+            log(f"1/4 评估当前基线因子库 v{base.version} 在 Train/Valid 的表现…")
+            base_score, _, _ = self.sim.compute_composite_score(panel, base.factors, valid_window=train_valid[1])
+            base_rep = self.sim.run_backtest(panel, base_score, splits=train_valid, strategy_name=f"v{base.version} 基线")
         diag = diagnose_valid(base_rep)
 
         log(f"2/4 诊断结论 [{diag.primary_issue}] → 生成新 Alpha 因子与经济学假设…")
@@ -453,8 +480,14 @@ class QuantLab:
         cand_factors = [*base.factors, cand_factor]
 
         log(f"3/4 在 Train/Valid 上评测候选因子 {cand_factor.id} ({cand_factor.name})…")
-        cand_score, _, corr_max = self.sim.compute_composite_score(panel, cand_factors, valid_window=train_valid[1])
-        cand_rep = self.sim.run_backtest(panel, cand_score, splits=train_valid, strategy_name="候选因子库")
+        if use_qlib:
+            cand_rep = backend.run_backtest(cand_factors, splits=train_valid, strategy_name="候选因子库")
+            corr_max = float(
+                (cand_rep.factor_stats[0].get("max_corr_with_existing", 0.0)) if cand_rep.factor_stats else 0.0
+            )
+        else:
+            cand_score, _, corr_max = self.sim.compute_composite_score(panel, cand_factors, valid_window=train_valid[1])
+            cand_rep = self.sim.run_backtest(panel, cand_score, splits=train_valid, strategy_name="候选因子库")
 
         base_eval = {k: v.model_dump(mode="json") for k, v in base_rep.splits.items()}
         cand_eval = {k: v.model_dump(mode="json") for k, v in cand_rep.splits.items()}
@@ -573,12 +606,17 @@ class QuantLab:
             raise EvoTransitionError(f"进化记录 {run_id} 不存在")
         base = self.ledger.get_asset(run.base_version)
         assert base is not None
-        panel, _ = generate_demo_panel()
         test_only = [DEFAULT_SPLITS[2]]
-        base_score, _, _ = self.sim.compute_composite_score(panel, base.factors, valid_window=DEFAULT_SPLITS[1])
-        cand_score, _, _ = self.sim.compute_composite_score(panel, run.factors_snapshot, valid_window=DEFAULT_SPLITS[1])
-        b_test = self.sim.run_backtest(panel, base_score, splits=test_only, strategy_name=f"v{base.version}").splits["test"]
-        c_test = self.sim.run_backtest(panel, cand_score, splits=test_only, strategy_name="进化版").splits["test"]
+        backend = get_backend()
+        if isinstance(backend, QlibSubprocessBackend):
+            b_test = backend.run_backtest(base.factors, splits=test_only, strategy_name=f"v{base.version}").splits["test"]
+            c_test = backend.run_backtest(run.factors_snapshot, splits=test_only, strategy_name="进化版").splits["test"]
+        else:
+            panel, _ = generate_demo_panel()
+            base_score, _, _ = self.sim.compute_composite_score(panel, base.factors, valid_window=DEFAULT_SPLITS[1])
+            cand_score, _, _ = self.sim.compute_composite_score(panel, run.factors_snapshot, valid_window=DEFAULT_SPLITS[1])
+            b_test = self.sim.run_backtest(panel, base_score, splits=test_only, strategy_name=f"v{base.version}").splits["test"]
+            c_test = self.sim.run_backtest(panel, cand_score, splits=test_only, strategy_name="进化版").splits["test"]
         run.locked_test = {
             "evaluated_at": _now().isoformat(),
             "evaluated_by": actor,

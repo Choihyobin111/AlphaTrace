@@ -490,13 +490,16 @@ class QlibSubprocessBackend:
     @classmethod
     def is_available(cls, settings: Settings | None = None) -> bool:
         s = settings or get_settings()
-        return bool(
-            s.qlib_python
-            and s.qlib_data_dir
-            and Path(s.qlib_python).exists()
-            and Path(s.qlib_data_dir).exists()
-            and (ROOT / "qlib_bridge" / "run_qlib.py").exists()
-        )
+        try:
+            return bool(
+                s.qlib_python
+                and s.qlib_data_dir
+                and Path(s.qlib_python).exists()
+                and Path(s.qlib_data_dir).exists()
+                and (ROOT / "qlib_bridge" / "run_qlib.py").exists()
+            )
+        except OSError:
+            return False
 
     def run_backtest(
         self,
@@ -504,8 +507,8 @@ class QlibSubprocessBackend:
         splits: list[SplitWindow] | None = None,
         signals: list[AgentRiskSignal] | None = None,
         strategy_name: str = "AlphaTraceVetoStrategy",
-        topk: int = 8,
-        n_drop: int = 2,
+        topk: int = 30,
+        n_drop: int = 3,
     ) -> BacktestReport:
         splits = splits or DEFAULT_SPLITS
         with tempfile.TemporaryDirectory(prefix="alphatrace_qlib_") as tmp:
@@ -518,6 +521,8 @@ class QlibSubprocessBackend:
                 "strategy_name": strategy_name,
                 "topk": topk,
                 "n_drop": n_drop,
+                "signal_ema_span": 5,
+                "train_window": DEFAULT_SPLITS[0].model_dump(mode="json"),
                 "factors": [f.model_dump(mode="json") for f in factors],
                 "splits": [sp.model_dump(mode="json") for sp in splits],
                 "signals_csv": str(sig_csv) if sig_csv else None,

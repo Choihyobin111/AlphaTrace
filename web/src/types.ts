@@ -234,9 +234,9 @@ export interface BacktestReport {
   factor_stats: Record<string, unknown>[]; notes: string[];
 }
 export interface AblationSummaryRow {
-  strategy_key: string; strategy: string; split: string; rank_ic: number; icir: number;
+  strategy_key: string; strategy: string; split: string; ic?: number; rank_ic: number; icir: number;
   annual_return_pct: number; excess_return_pct: number; sharpe: number;
-  max_drawdown_pct: number; calmar: number; daily_turnover_pct: number; veto_count: number;
+  max_drawdown_pct: number; calmar: number; daily_turnover_pct: number; annual_turnover?: number; veto_count: number;
 }
 export interface AblationRun {
   run_id: string; engine: string; created_at: string; signal_count: number; veto_count: number;
