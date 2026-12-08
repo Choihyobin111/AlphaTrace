@@ -36,9 +36,9 @@ function tilt(max = 4) {
 }
 
 const ENTRIES = [
-  { to: "/new", t: "问顾问", d: "用一句话提问。系统自动分诊为快查、标准研究或争议深研，并在需要你确认时停下来。", go: "开始提问" },
-  { to: "/dossiers", t: "决策档案", d: "每个结论都挂着证据与时点；每次研究生成新版本，旧版本永远保留，差异一目了然。", go: "查看档案" },
-  { to: "/rsi", t: "RSI · 递归自我改进", d: "被推翻的结论沉淀成经验卡，过六道门控、经你批准才上线；变差就一键回滚。", go: "进入 RSI" },
+  { to: "/quant", t: "Qlib 量化实验室", d: "沪深 300 真实数据 + Alpha158 + LightGBM / Ridge / MLP，多路风控消融与 S4 AutoResearch 因子自进化。", go: "进入量化实验室" },
+  { to: "/dossiers", t: "多专家红蓝档案", d: "A/B/C 证据分级、Decimal 财报复算、反证官红蓝对抗质询，并导出严格 PIT 风控掩码接入 Qlib。", go: "查看决策档案" },
+  { to: "/rsi", t: "双闭环受控自进化", d: "S1–S3 系统自进化迭代外层投研资产，S4 因子自进化挖掘因果 Alpha 因子，六道门控一键回滚。", go: "进入自进化中心" },
 ];
 
 export default function Landing() {
@@ -68,23 +68,23 @@ export default function Landing() {
           <Link to="/" className="sb-logo"><Sparkle className="sb-mark" />AlphaTrace</Link>
           <span className="lp-slogan">可信金融投研与量化验证终端</span>
           <div className="right">
-            <Link to="/workspace" className="button ghost">进入研究台</Link>
-            <Link to="/new" className="button primary">开始研究</Link>
+            <Link to="/quant" className="button ghost">Qlib 量化实验室</Link>
+            <Link to="/workspace" className="button primary">进入工作台</Link>
           </div>
         </div>
       </header>
 
       <section className="lp-hero">
         <div className="orb orb-purple" /><div className="orb orb-gold" /><div className="orb orb-pink" />
-        <div className="lp-kicker rise">PIT 零泄露 · 红蓝军对抗 · 六门控 RSI 受控自进化</div>
-        <h1 className="lp-h1 rise">不靠黑盒猜涨跌，<br />让每份投研结论<span className="grad">有据可溯</span></h1>
+        <div className="lp-kicker rise">Agent Teams 红蓝对抗 · Qlib Alpha158 + LightGBM · 双闭环受控自进化</div>
+        <h1 className="lp-h1 rise">基本面排雷 × 量化选优，<br />让每份信号<span className="grad">可溯、可验、可进化</span></h1>
         <p className="lp-sub rise">
-          AlphaTrace 多智能体金融投研终端：融合 A/B/C 证据分级、Decimal 确定性财报复算、多专家红蓝对抗与受控递归自进化，
-          让每个结论都对得上口径、留得住分歧、能随新信息持续演进。
+          AlphaTrace 多智能体基本面量化（Quantamental）框架：融合多专家红蓝对抗、Decimal 财报复算、严格 PIT 风控掩码、
+          Qlib 沪深 300 实盘回测与双闭环受控自进化（S1–S3 系统进化 + S4 AutoResearch 因子进化）。
         </p>
         <div className="lp-cta rise">
-          <Link to="/new" className="button primary lp-btn">立即开始研究</Link>
-          <button className="lp-btn ghost" onClick={() => featRef.current?.scrollIntoView({ behavior: "smooth" })}>了解三个入口</button>
+          <Link to="/quant" className="button primary lp-btn">进入 Qlib 量化实验室</Link>
+          <button className="lp-btn ghost" onClick={() => featRef.current?.scrollIntoView({ behavior: "smooth" })}>了解三大核心模块</button>
         </div>
 
         <div className="lp-stage rise" {...tilt(3)}>
