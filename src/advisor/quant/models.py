@@ -87,7 +87,7 @@ class BacktestReport(BaseModel):
 
 
 class AblationRun(BaseModel):
-    """切入点 2 消融实验运行记录：对比纯量化基线 vs AlphaTrace 红蓝对抗过滤 vs 进化因子。"""
+    """消融实验运行记录：对比纯量化基线 vs AlphaTrace 红蓝对抗过滤 vs 进化因子，并生成单次运行专属策略差异报告。"""
     run_id: str
     engine: str
     created_at: datetime
@@ -97,6 +97,8 @@ class AblationRun(BaseModel):
     summary_table: list[dict[str, Any]] = Field(default_factory=list)
     economics_narrative: str = ""
     case_logs: list[dict[str, Any]] = Field(default_factory=list)
+    splits_used: list[dict[str, Any]] = Field(default_factory=list)
+    comparison_detail: dict[str, Any] = Field(default_factory=dict)
     report_path: str | None = None
 
 
@@ -128,5 +130,7 @@ class FactorEvoRun(BaseModel):
     released_version: int | None = None
     reject_reason: str | None = None
     locked_test: dict[str, Any] | None = None
+    splits_used: list[dict[str, Any]] = Field(default_factory=list)
+    mining_trace: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime

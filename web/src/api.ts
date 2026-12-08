@@ -1,4 +1,4 @@
-import type { Alert, PersonalFit, ProfileState, ProfileVersion, QuantOverview, AblationRun, FactorEvoRun, StrategyCard, StrategyEvent, StrategyOverview, StrategySpec, NavPoint, PaperTrade, Subscription, Holding, RiskProfile, AuditRecord, Dossier, DossierDiff, EvalRun, Evidence, Meta, RsiAsset, RsiEvent, RsiIssue, RsiJob, RsiOverview, RsiRun, Task, WatchRow, WorkingItem, ProfileImpact } from "./types";
+import type { Alert, PersonalFit, ProfileState, ProfileVersion, QuantOverview, AblationRun, FactorEvoRun, SplitWindowSpec, StrategyCard, StrategyEvent, StrategyOverview, StrategySpec, NavPoint, PaperTrade, Subscription, Holding, RiskProfile, AuditRecord, Dossier, DossierDiff, EvalRun, Evidence, Meta, RsiAsset, RsiEvent, RsiIssue, RsiJob, RsiOverview, RsiRun, Task, WatchRow, WorkingItem, ProfileImpact } from "./types";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...init });
@@ -93,7 +93,7 @@ export const api = {
   quant: {
     overview: () => req<QuantOverview>("/api/quant/overview"),
     exportSignals: () => req<{ count: number; veto_count: number; signals: Record<string, unknown>[] }>("/api/quant/signals/export", { method: "POST" }),
-    ablation: (opts?: { factor_set?: string; model_type?: string; topk?: number; n_drop?: number; signal_ema_span?: number }) =>
+    ablation: (opts?: { factor_set?: string; model_type?: string; topk?: number; n_drop?: number; signal_ema_span?: number; splits?: SplitWindowSpec[] }) =>
       req<{ job_id: string }>("/api/quant/ablation", {
         method: "POST",
         body: JSON.stringify({
@@ -102,10 +102,11 @@ export const api = {
           topk: opts?.topk ?? 30,
           n_drop: opts?.n_drop ?? 3,
           signal_ema_span: opts?.signal_ema_span ?? 5,
+          splits: opts?.splits,
         }),
       }),
     getAblation: (id: string) => req<AblationRun>(`/api/quant/ablation/${id}`),
-    evolve: (rounds = 1, opts?: { factor_set?: string; model_type?: string; topk?: number; n_drop?: number; signal_ema_span?: number }) =>
+    evolve: (rounds = 1, opts?: { factor_set?: string; model_type?: string; topk?: number; n_drop?: number; signal_ema_span?: number; splits?: SplitWindowSpec[] }) =>
       req<{ job_id: string }>("/api/quant/autoresearch/step", {
         method: "POST",
         body: JSON.stringify({
@@ -115,6 +116,7 @@ export const api = {
           topk: opts?.topk ?? 30,
           n_drop: opts?.n_drop ?? 3,
           signal_ema_span: opts?.signal_ema_span ?? 5,
+          splits: opts?.splits,
         }),
       }),
     approve: (id: string, note: string) => req<FactorEvoRun>(`/api/quant/autoresearch/${id}/approve`, { method: "POST", body: JSON.stringify({ note }) }),

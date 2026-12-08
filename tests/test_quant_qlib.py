@@ -116,6 +116,9 @@ def test_ablation_outputs_full_metrics_and_reduces_trap_risk(deps, service, tmp_
         assert m_veto.daily_turnover_pct >= 0
     assert run.report_path and Path(run.report_path).exists()
     assert len(run.case_logs) >= 1
+    assert run.comparison_detail and len(run.comparison_detail["dimension_diffs"]) == 4
+    assert len(run.comparison_detail["split_deltas"]) == 3
+    assert len(run.splits_used) == 3
 
 
 def test_s4_autoresearch_lifecycle_and_strict_gates(deps, service):
@@ -195,3 +198,25 @@ def test_quant_api_routes(deps, service):
 
         r_rb = client.post("/api/quant/autoresearch/rollback", json={"reason": "验证 API 回滚逻辑恢复到 v1 基线"})
         assert r_rb.status_code == 200 and r_rb.json() == {"from": 2, "to": 1}
+
+        # 验证可变切分窗口校验与每次进化动态生成 mining_trace
+        assert run.mining_trace and "step1_diagnosis" in run.mining_trace and "step6_gate_verdict" in run.mining_trace
+        bad_splits = [
+            {"name": "train", "start": "2022-01-01", "end": "2024-03-01"},
+            {"name": "valid", "start": "2024-02-01", "end": "2024-12-31"},
+            {"name": "test", "start": "2025-01-01", "end": "2026-06-30"},
+        ]
+        r_leak = client.post("/api/quant/ablation", json={"splits": bad_splits})
+        assert r_leak.status_code == 400
+
+        from advisor.quant import SplitWindow
+        custom_splits = [
+            SplitWindow(name="train", start=date(2022, 1, 1), end=date(2023, 6, 30)),
+            SplitWindow(name="valid", start=date(2023, 7, 1), end=date(2024, 6, 30)),
+            SplitWindow(name="test", start=date(2024, 7, 1), end=date(2025, 12, 31)),
+        ]
+        custom_evo = svc.quant.evolve_step("owner", splits=custom_splits)
+        assert custom_evo.eval_splits["cand"]["valid"]["start"] == "2023-07-01"
+        assert "test" not in custom_evo.eval_splits["cand"]
+        custom_tested = svc.quant.evaluate_locked_test(custom_evo.run_id, "owner")
+        assert custom_tested.locked_test["cand"]["start"] == "2024-07-01"

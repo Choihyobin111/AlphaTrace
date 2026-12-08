@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from advisor.api.common import OWNER, Jobs, Svc, conflict_on
-from advisor.quant import EvoTransitionError
+from advisor.quant import EvoTransitionError, SplitWindow, validate_splits
 from advisor.rsi.ledger import LedgerError
 
 router = APIRouter(prefix="/api/quant")
@@ -15,6 +15,7 @@ class AblationIn(BaseModel):
     topk: int = Field(default=30, ge=5, le=100)
     n_drop: int = Field(default=3, ge=1, le=20)
     signal_ema_span: int = Field(default=5, ge=1, le=30)
+    splits: list[SplitWindow] | None = None
 
 
 class EvolveIn(BaseModel):
@@ -24,6 +25,7 @@ class EvolveIn(BaseModel):
     topk: int = Field(default=30, ge=5, le=100)
     n_drop: int = Field(default=3, ge=1, le=20)
     signal_ema_span: int = Field(default=5, ge=1, le=30)
+    splits: list[SplitWindow] | None = None
 
 
 class ApproveIn(BaseModel):
@@ -52,6 +54,10 @@ def export_signals(svc: Svc):
 @router.post("/ablation")
 def start_ablation(svc: Svc, jobs: Jobs, body: AblationIn | None = None):
     cfg = body or AblationIn()
+    try:
+        checked_splits = validate_splits(cfg.splits)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return jobs.start(
         svc,
         "quant_ablation",
@@ -62,6 +68,7 @@ def start_ablation(svc: Svc, jobs: Jobs, body: AblationIn | None = None):
             topk=cfg.topk,
             n_drop=cfg.n_drop,
             signal_ema_span=cfg.signal_ema_span,
+            splits=checked_splits,
         ),
         key="quant:ablation",
     )
@@ -77,6 +84,11 @@ def get_ablation(run_id: str, svc: Svc):
 
 @router.post("/autoresearch/step")
 def start_evolve(body: EvolveIn, svc: Svc, jobs: Jobs):
+    try:
+        checked_splits = validate_splits(body.splits)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
     def _run(log):
         last = None
         for i in range(body.rounds):
@@ -89,6 +101,7 @@ def start_evolve(body: EvolveIn, svc: Svc, jobs: Jobs):
                 topk=body.topk,
                 n_drop=body.n_drop,
                 signal_ema_span=body.signal_ema_span,
+                splits=checked_splits,
             )
         return last
 

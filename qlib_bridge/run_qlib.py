@@ -131,7 +131,132 @@ def _load_alpha_cached(provider_uri: str, start_all: str, end_all: str, kind: st
     return df
 
 
+def _time_stamp_arr(dts) -> Any:
+    import numpy as np
+    import pandas as pd
+
+    idx = pd.DatetimeIndex(dts)
+    return np.stack(
+        [
+            np.zeros(len(idx), dtype=np.float32),
+            np.zeros(len(idx), dtype=np.float32),
+            idx.weekday.values.astype(np.float32),
+            idx.day.values.astype(np.float32),
+            idx.month.values.astype(np.float32),
+        ],
+        axis=-1,
+    )
+
+
+def _load_kronos_scores_cached(provider_uri: str, start_all: str, end_all: str, target_index) -> Any:
+    """使用预训练金融 K 线基座大模型 NeoQuasar/Kronos-mini 对沪深 300 原始 K 线做严格因果零样本 5 日收益预测并缓存。"""
+    import numpy as np
+    import pandas as pd
+    import torch
+    from qlib.data import D
+
+    cache_key = hashlib.md5(f"{provider_uri}|csi300|kronos_mini_v2|{start_all}|{end_all}".encode()).hexdigest()[:12]
+    cache_path = Path("/tmp") / f"alphatrace_kronos_{cache_key}.parquet"
+    if cache_path.exists():
+        s_df = pd.read_parquet(cache_path)
+        return s_df["kronos_z"].reindex(target_index).fillna(0.0).astype(np.float32)
+
+    if not os.environ.get("HF_ENDPOINT") and not os.environ.get("ALL_PROXY") and not os.environ.get("HTTPS_PROXY"):
+        os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+
+    from kronos_model import Kronos, KronosPredictor, KronosTokenizer
+
+    lookback = 36
+    pred_len = 5
+    stride = 10
+    pad_start = (pd.Timestamp(start_all) - pd.Timedelta(days=95)).strftime("%Y-%m-%d")
+    instruments = D.instruments("csi300")
+    k_df = D.features(
+        instruments,
+        ["$open", "$high", "$low", "$close", "$volume", "$close*$volume"],
+        start_time=pad_start,
+        end_time=end_all,
+    )
+    k_df.columns = ["open", "high", "low", "close", "volume", "amount"]
+
+    all_dates = np.sort(k_df.index.get_level_values("datetime").unique())
+    start_ts = pd.Timestamp(start_all)
+    valid_pos = [i for i, d in enumerate(all_dates) if d >= start_ts]
+    eval_dates = set(all_dates[valid_pos[::stride]])
+
+    xs_list, xst_list, yst_list, meta_keys, last_closes, c_means, c_stds = [], [], [], [], [], [], []
+    for inst, grp in k_df.groupby(level="instrument"):
+        g = grp.droplevel("instrument").sort_index().ffill()
+        vals = g.values.astype(np.float32)
+        dts = g.index
+        if len(vals) < lookback:
+            continue
+        t_stamps = _time_stamp_arr(dts)
+        for idx_t in range(lookback - 1, len(vals)):
+            dt_cur = dts[idx_t]
+            if dt_cur not in eval_dates:
+                continue
+            win = vals[idx_t - lookback + 1 : idx_t + 1]
+            if not np.isfinite(win).all() or win[-1, 3] <= 0:
+                continue
+            xm = win.mean(axis=0)
+            xs = win.std(axis=0)
+            x_norm = np.clip((win - xm) / (xs + 1e-5), -5.0, 5.0)
+            fut_dts = pd.bdate_range(dt_cur + pd.Timedelta(days=1), periods=pred_len)
+            xs_list.append(x_norm)
+            xst_list.append(t_stamps[idx_t - lookback + 1 : idx_t + 1])
+            yst_list.append(_time_stamp_arr(fut_dts))
+            meta_keys.append((inst, dt_cur))
+            last_closes.append(float(win[-1, 3]))
+            c_means.append(float(xm[3]))
+            c_stds.append(float(xs[3] + 1e-5))
+
+    tok = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-2k")
+    mdl = Kronos.from_pretrained("NeoQuasar/Kronos-mini")
+    tok.eval()
+    mdl.eval()
+    predictor = KronosPredictor(mdl, tok, device="cpu", max_context=512)
+
+    pred_rets = np.zeros(len(xs_list), dtype=np.float32)
+    batch_sz = 512
+    torch.manual_seed(42)
+    np.random.seed(42)
+    with torch.no_grad():
+        for b0 in range(0, len(xs_list), batch_sz):
+            b1 = min(b0 + batch_sz, len(xs_list))
+            xb = np.stack(xs_list[b0:b1], axis=0)
+            xstb = np.stack(xst_list[b0:b1], axis=0)
+            ystb = np.stack(yst_list[b0:b1], axis=0)
+            out = predictor.generate(xb, xstb, ystb, pred_len=pred_len, T=0.25, top_k=0, top_p=0.9, sample_count=1, verbose=False)
+            # out[..., 3] is normalized predicted close over next 5 days
+            pred_close_norm = out[:, :, 3].mean(axis=1)
+            cm = np.array(c_means[b0:b1], dtype=np.float32)
+            cs = np.array(c_stds[b0:b1], dtype=np.float32)
+            lc = np.array(last_closes[b0:b1], dtype=np.float32)
+            pred_close = pred_close_norm * cs + cm
+            pred_rets[b0:b1] = (pred_close - lc) / np.maximum(np.abs(lc), 1e-5)
+
+    sparse_s = pd.Series(pred_rets, index=pd.MultiIndex.from_tuples(meta_keys, names=["instrument", "datetime"]))
+    sorted_target = target_index.sort_values()
+    dense_s = sparse_s.reindex(sorted_target).groupby(level="instrument", group_keys=False).ffill(limit=stride)
+    dense_s = dense_s.reindex(target_index)
+    grp_dt = dense_s.groupby(level="datetime", group_keys=False)
+    kronos_z = ((dense_s - grp_dt.transform("mean")) / grp_dt.transform("std").replace(0.0, np.nan)).clip(-3.0, 3.0).fillna(0.0).astype(np.float32)
+    try:
+        pd.DataFrame({"kronos_z": kronos_z}).to_parquet(cache_path)
+    except Exception:
+        pass
+    return kronos_z
+
+
 def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
+    # 注意：macOS / Linux 下当启用 Kronos (PyTorch) 时，必须在 lightgbm 之前加载 torch，防止双 OpenMP 运行时冲突触发 Segfault
+    if str(spec.get("model_type") or "") == "kronos":
+        os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+        import torch
+
+        torch.set_num_threads(min(4, os.cpu_count() or 2))
+
     import lightgbm as lgb
     import numpy as np
     import pandas as pd
@@ -209,7 +334,9 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
     dt_idx = feat_df.index.get_level_values("datetime")
     tr_start = pd.Timestamp(train_win["start"])
     tr_end = pd.Timestamp(train_win["end"]) - pd.Timedelta(days=8)  # 留 5 交易日缓冲，杜绝 5 日标签跨界泄露到 Valid
-    es_start = tr_end - pd.Timedelta(days=180)  # Train 末尾半年用作早停集
+    span_days = max(30, int((tr_end - tr_start).days))
+    es_days = min(180, max(14, int(span_days * 0.2)))
+    es_start = tr_end - pd.Timedelta(days=es_days)  # Train 末尾 20%（上限半年）用作早停集
 
     fit_mask = (dt_idx >= tr_start) & (dt_idx < es_start) & y_z.notna()
     es_mask = (dt_idx >= es_start) & (dt_idx <= tr_end) & y_z.notna()
@@ -219,7 +346,26 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
     top_feats: dict[str, float] = {}
     s4_imp: dict[str, float] = {}
 
-    if model_type == "ridge":
+    if model_type == "kronos":
+        kronos_z = _load_kronos_scores_cached(spec["provider_uri"], start_all, end_all, all_base.index)
+        if feat_df.shape[1] == 0:
+            raw_score = kronos_z.astype(float)
+            top_feats = {"KRONOS_MINI_ZERO_SHOT": 1.0}
+        else:
+            X_k = feat_df.fillna(0.0).clip(-5.0, 5.0).astype(np.float32).copy()
+            X_k["KRONOS_MINI_ZS"] = kronos_z
+            ridge = Ridge(alpha=1200.0, fit_intercept=True)
+            ridge.fit(X_k.loc[tr_all_mask].values, y_z.loc[tr_all_mask].values)
+            # 赋予 Kronos 预训练零样本信号与截面因子特征联合打分（50% Kronos Zero-Shot 先验 + 50% Train 校准融合）
+            cal_pred = pd.Series(ridge.predict(X_k.values), index=X_k.index, dtype=float)
+            cal_grp = cal_pred.groupby(level="datetime", group_keys=False)
+            cal_z = ((cal_pred - cal_grp.transform("mean")) / cal_grp.transform("std").replace(0.0, np.nan)).fillna(0.0)
+            raw_score = 0.5 * kronos_z.astype(float) + 0.5 * cal_z
+            coefs = {c: round(float(abs(w)), 4) for c, w in zip(X_k.columns, ridge.coef_)}
+            coefs["KRONOS_MINI_ZS"] = round(coefs.get("KRONOS_MINI_ZS", 0.0) + 0.5, 4)
+            top_feats = dict(sorted(coefs.items(), key=lambda kv: kv[1], reverse=True)[:8])
+            s4_imp = {k: coefs.get(k, 0.0) for k in extra_names}
+    elif model_type == "ridge":
         X_all = feat_df.fillna(0.0).clip(-5.0, 5.0).astype(np.float32)
         ridge = Ridge(alpha=1000.0, fit_intercept=True)
         ridge.fit(X_all.loc[tr_all_mask].values, y_z.loc[tr_all_mask].values)

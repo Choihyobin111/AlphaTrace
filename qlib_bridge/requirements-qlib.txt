@@ -1,5 +1,10 @@
-# 独立 Qlib 隔离环境依赖（建议 Python 3.10 或 3.11），避免与 AlphaTrace 主环境 pandas>=3 冲突
+# 独立 Qlib 隔离环境依赖（兼容 Python 3.10–3.12），避免与 AlphaTrace 主环境 pandas>=3 冲突
 pyqlib>=0.9.6
 numpy>=1.24,<2.0
 pandas>=1.5,<2.2
 lightgbm>=4.0
+pyarrow>=14.0
+einops>=0.7.0
+huggingface_hub>=0.23.0
+safetensors>=0.4.0
+socksio>=1.0.0

@@ -21,6 +21,37 @@ DEFAULT_SPLITS: list[SplitWindow] = [
     SplitWindow(name="test", start=date(2025, 1, 1), end=date(2026, 10, 31)),
 ]
 
+
+def validate_splits(splits: list[SplitWindow] | None) -> list[SplitWindow]:
+    """严格校验可变 Train / Valid / (Test) 切分窗口：保证非空、最小样本跨度且绝对按时序先后无重叠防泄露。"""
+    if not splits:
+        return list(DEFAULT_SPLITS)
+    by_name = {sp.name: sp for sp in splits}
+    if "train" not in by_name or "valid" not in by_name:
+        raise ValueError("数据集切分必须同时包含 train（训练集）与 valid（验证集）")
+    ordered: list[SplitWindow] = [by_name["train"], by_name["valid"]]
+    if "test" in by_name:
+        ordered.append(by_name["test"])
+    for sp in ordered:
+        if sp.start >= sp.end:
+            raise ValueError(f"{sp.name} 窗口起始日期 ({sp.start}) 必须早于结束日期 ({sp.end})")
+    if (by_name["train"].end - by_name["train"].start).days < 30:
+        raise ValueError("训练集 (train) 跨度至少需要 30 天（含末尾 5 交易日防标签跨界缓冲）")
+    if (by_name["valid"].end - by_name["valid"].start).days < 10:
+        raise ValueError("验证集 (valid) 跨度至少需要 10 天")
+    if by_name["train"].end >= by_name["valid"].start:
+        raise ValueError(
+            f"防数据泄露拦截：训练集结束日期 ({by_name['train'].end}) 必须严格早于验证集起始日期 ({by_name['valid'].start})"
+        )
+    if "test" in by_name:
+        if (by_name["test"].end - by_name["test"].start).days < 10:
+            raise ValueError("测试集 (test) 跨度至少需要 10 天")
+        if by_name["valid"].end >= by_name["test"].start:
+            raise ValueError(
+                f"防数据泄露拦截：验证集结束日期 ({by_name['valid'].end}) 必须严格早于测试集起始日期 ({by_name['test'].start})"
+            )
+    return ordered
+
 DEMO_INSTRUMENTS = [
     "SH600519", "SZ000858", "SZ300750", "SH601318", "SH600036",
     "SZ000333", "SH601899", "SZ002594", "SH600900", "SH600276",
@@ -43,10 +74,23 @@ def _safe_float(v: Any, default: float = 0.0) -> float:
         return default
 
 
-def generate_demo_panel(seed: int = 42, n_stocks: int = 30) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
-    """生成 2021–2026 可复现 A 股面板行情（含真实截面动量/低波统计结构与基本面陷阱暴雷事件）。"""
+def generate_demo_panel(
+    seed: int = 42,
+    n_stocks: int = 30,
+    splits: list[SplitWindow] | None = None,
+) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
+    """生成可复现 A 股面板行情（含真实截面动量/低波统计结构与基本面陷阱暴雷事件）。"""
     rng = np.random.default_rng(seed)
-    dates = pd.bdate_range("2021-01-04", "2026-10-30")
+    s_bound = date(2021, 1, 4)
+    e_bound = date(2026, 10, 30)
+    if splits:
+        min_sp = min(sp.start for sp in splits)
+        max_sp = max(sp.end for sp in splits)
+        if min_sp < date(2021, 1, 1):
+            s_bound = min_sp - timedelta(days=90)
+        if max_sp > date(2026, 10, 31):
+            e_bound = max_sp
+    dates = pd.bdate_range(s_bound.isoformat(), e_bound.isoformat())
     instruments = DEMO_INSTRUMENTS[:n_stocks]
     n_t = len(dates)
     n_s = len(instruments)
@@ -512,8 +556,10 @@ class QlibSubprocessBackend:
         signal_ema_span: int = 5,
         factor_set: str = "alpha158",
         model_type: str = "lightgbm",
+        train_window: SplitWindow | None = None,
     ) -> BacktestReport:
         splits = splits or DEFAULT_SPLITS
+        eff_train = train_window or next((sp for sp in splits if sp.name == "train"), DEFAULT_SPLITS[0])
         with tempfile.TemporaryDirectory(prefix="alphatrace_qlib_") as tmp:
             tmp_dir = Path(tmp)
             sig_csv = write_signals_csv(signals or [], tmp_dir / "signals.csv") if signals else None
@@ -527,7 +573,7 @@ class QlibSubprocessBackend:
                 "signal_ema_span": signal_ema_span,
                 "factor_set": factor_set,
                 "model_type": model_type,
-                "train_window": DEFAULT_SPLITS[0].model_dump(mode="json"),
+                "train_window": eff_train.model_dump(mode="json"),
                 "factors": [f.model_dump(mode="json") for f in factors],
                 "splits": [sp.model_dump(mode="json") for sp in splits],
                 "signals_csv": str(sig_csv) if sig_csv else None,

@@ -238,15 +238,172 @@ export interface AblationSummaryRow {
   annual_return_pct: number; excess_return_pct: number; sharpe: number;
   max_drawdown_pct: number; calmar: number; daily_turnover_pct: number; annual_turnover?: number; veto_count: number;
 }
+export interface SplitWindowSpec {
+  name: "train" | "valid" | "test";
+  start: string;
+  end: string;
+}
+export interface ComparisonDimensionDiff {
+  dimension: string;
+  without_system: string;
+  with_system: string;
+  run_effect: string;
+}
+export interface ComparisonSplitDelta {
+  split: string;
+  start: string;
+  end: string;
+  trading_days: number;
+  base_rank_ic: number;
+  sys_rank_ic: number;
+  d_rank_ic: number;
+  base_ann: number;
+  sys_ann: number;
+  d_ann: number;
+  base_sharpe: number;
+  sys_sharpe: number;
+  d_sharpe: number;
+  base_mdd: number;
+  sys_mdd: number;
+  d_mdd: number;
+  base_turn: number;
+  sys_turn: number;
+  d_turn: number;
+  veto_count: number;
+}
+export interface ComparisonDetail {
+  without_system_strategy: string;
+  with_system_strategy: string;
+  has_evolved_factors: boolean;
+  headline: string;
+  config_snapshot: {
+    engine: string;
+    factor_set: string;
+    factor_set_label: string;
+    model_type: string;
+    model_label: string;
+    topk: number;
+    n_drop: number;
+    signal_ema_span: number;
+    base_feature_count: number;
+    s4_extra_count: number;
+    total_features: number;
+    signal_count: number;
+    veto_signal_count: number;
+    downgrade_signal_count: number;
+    splits: SplitWindowSpec[];
+  };
+  dimension_diffs: ComparisonDimensionDiff[];
+  split_deltas: ComparisonSplitDelta[];
+  active_evolved_factors: { id: string; name: string; expression: string; thesis: string; importance: number | null }[];
+  altered_instruments: {
+    date: string;
+    instrument: string;
+    ticker: string;
+    action: string;
+    risk_veto: boolean;
+    weight_multiplier: number;
+    rationale: string;
+  }[];
+}
 export interface AblationRun {
   run_id: string; engine: string; created_at: string; signal_count: number; veto_count: number;
   strategies: Record<string, BacktestReport>; summary_table: AblationSummaryRow[];
   economics_narrative: string; report_path: string | null;
+  splits_used?: SplitWindowSpec[];
+  comparison_detail?: ComparisonDetail;
   case_logs: {
     date: string; instrument: string; ticker: string; risk_veto: boolean;
     weight_multiplier: number; rationale: string;
     debate_excerpt: { challenge_id: string; target_expert: string; kind: string; challenge: string; verdict: string; severity: string; chair_reason: string }[];
   }[];
+}
+export interface MiningTrace {
+  headline: string;
+  config_snapshot: {
+    engine: string;
+    base_version: number;
+    factor_set: string;
+    model_type: string;
+    topk: number;
+    n_drop: number;
+    signal_ema_span: number;
+    train_window: string;
+    valid_window: string;
+    locked_test_window: string;
+  };
+  step1_diagnosis: {
+    title: string;
+    primary_issue: string;
+    issue_label: string;
+    summary: string;
+    rule_logic: string;
+    base_valid_metrics: Record<string, number>;
+  };
+  step2_reflexion_memory: {
+    title: string;
+    recalled_count: number;
+    excluded_directions_count: number;
+    active_factors: { id: string; name: string; expression: string }[];
+    recalled_lessons: {
+      run_id: string;
+      status: string;
+      factor_id: string;
+      factor_name: string;
+      expression: string;
+      d_valid_rank_ic: number;
+      d_valid_sharpe: number;
+      daily_turnover_pct: number;
+      lesson: string;
+    }[];
+  };
+  step3_hypothesis_generation: {
+    title: string;
+    generator: string;
+    generator_label: string;
+    attempt_count: number;
+    attempts: { attempt: number; name: string; expression: string; accepted: boolean; feedback: string }[];
+    candidate_id: string;
+    candidate_name: string;
+    expression: string;
+    thesis: string;
+    hypothesis: string;
+    change_reason: string;
+  };
+  step4_ast_audit: {
+    title: string;
+    passed: boolean;
+    message: string;
+    node_count: number;
+    max_node_limit: number;
+    const_count: number;
+    max_const_limit: number;
+    max_window: number;
+    fields_used: string[];
+    ops_used: string[];
+    anti_future_rule: string;
+  };
+  step5_backtest_eval: {
+    title: string;
+    engine: string;
+    corr_max: number;
+    max_corr_limit: number;
+    train_rank_ic_base: number;
+    train_rank_ic_cand: number;
+    train_valid_ic_gap: number;
+    max_ic_gap_limit: number;
+    valid_deltas: Record<string, number>;
+  };
+  step6_gate_verdict: {
+    title: string;
+    passed_count: number;
+    total_gates: number;
+    all_passed: boolean;
+    status: string;
+    reject_reason: string | null;
+    next_action: string;
+    gates: GateResult[];
+  };
 }
 export interface FactorEvoRun {
   run_id: string; base_version: number; candidate_factor: FactorItem; factors_snapshot: FactorItem[];
@@ -257,6 +414,8 @@ export interface FactorEvoRun {
   gates: GateResult[]; approvals: { by: string; note: string; at: string }[];
   released_version: number | null; reject_reason: string | null;
   locked_test: { evaluated_at: string; evaluated_by: string; base: SplitMetrics; cand: SplitMetrics } | null;
+  splits_used?: SplitWindowSpec[];
+  mining_trace?: MiningTrace;
   created_at: string; updated_at: string;
 }
 export interface QuantOverview {

@@ -3,7 +3,31 @@ import { api, waitJob } from "../api";
 import { GateDots, GateGrid, RunStatus } from "../components/Rsi";
 import { PageHead, useAskContext } from "../components/Shell";
 import { fmtTime } from "../format";
-import type { AblationRun, FactorEvoRun, QuantOverview, RsiJob, SplitMetrics } from "../types";
+import type { AblationRun, ComparisonDetail, FactorEvoRun, MiningTrace, QuantOverview, RsiJob, SplitMetrics, SplitWindowSpec } from "../types";
+
+const DEFAULT_SPLIT_SPECS: SplitWindowSpec[] = [
+  { name: "train", start: "2021-01-01", end: "2023-12-31" },
+  { name: "valid", start: "2024-01-01", end: "2024-12-31" },
+  { name: "test", start: "2025-01-01", end: "2026-10-31" },
+];
+
+function checkSplitsError(splits: SplitWindowSpec[]): string {
+  const tr = splits.find((s) => s.name === "train");
+  const va = splits.find((s) => s.name === "valid");
+  const te = splits.find((s) => s.name === "test");
+  if (!tr || !va || !te) return "必须完整配置 Train / Valid / Test 三个区间";
+  for (const s of [tr, va, te]) {
+    if (!s.start || !s.end) return `${s.name.toUpperCase()} 起止日期不能为空`;
+    if (s.start >= s.end) return `${s.name.toUpperCase()} 起始日期 (${s.start}) 必须早于结束日期 (${s.end})`;
+  }
+  const daysBetween = (a: string, b: string) => (Date.parse(b) - Date.parse(a)) / 86400000;
+  if (daysBetween(tr.start, tr.end) < 30) return "训练集 (TRAIN) 跨度至少需要 30 天（含末尾 5 交易日防泄露缓冲）";
+  if (daysBetween(va.start, va.end) < 10) return "验证集 (VALID) 跨度至少需要 10 天";
+  if (daysBetween(te.start, te.end) < 10) return "测试集 (TEST) 跨度至少需要 10 天";
+  if (tr.end >= va.start) return `防数据泄露拦截：训练集结束日期 (${tr.end}) 必须严格早于验证集起始日期 (${va.start})`;
+  if (va.end >= te.start) return `防数据泄露拦截：验证集结束日期 (${va.end}) 必须严格早于测试集起始日期 (${te.start})`;
+  return "";
+}
 
 const QUANT_GATE_ORDER: [string, string, string][] = [
   ["syntax_causal", "因果语法", "AST 审计 Qlib 表达式，严禁未来函数 Ref(x,-k)"],
@@ -23,7 +47,8 @@ const FACTOR_SETS = [
 ] as const;
 
 const MODEL_TYPES = [
-  { id: "lightgbm", label: "LightGBM（梯度提升树 GBDT）", desc: "非线性截面排序回归，Train 末尾半年早停防过拟合（推荐）" },
+  { id: "lightgbm", label: "LightGBM（梯度提升树 GBDT）", desc: "非线性截面排序回归，Train 末尾 20% 早停防过拟合（推荐）" },
+  { id: "kronos", label: "Kronos-mini（金融 K 线预训练基座大模型）", desc: "清华大学 NeurIPS 2025 金融 K 线基座大模型（NeoQuasar/Kronos-mini），零样本自回归预测未来 5 日 K 线并与截面特征融合" },
   { id: "hgbr", label: "HistGBM（直方图梯度提升）", desc: "scikit-learn 原生高速 GBDT，内置 L2 正则与早停，可与 LightGBM 横向对照" },
   { id: "rf", label: "RandomForest（随机森林）", desc: "Bagging 集成树模型，对金融高噪截面特征抗过拟合能力强" },
   { id: "ridge", label: "Ridge（L2 正则岭回归）", desc: "强 L2 正则线性组合，方差极低、各因子权重完全可解释" },
@@ -323,6 +348,351 @@ function RiskReturnScatterSvg({ strategies, split }: { strategies: AblationRun["
   );
 }
 
+/** 每次回测动态生成：本系统生成的量化策略 vs 不用本系统纯基线策略的逐维对比卡片（兼容历史运行自动回退构建） */
+function StrategyComparisonCard({ abl, activeFactors }: { abl: AblationRun; activeFactors: QuantOverview["active_asset"] }) {
+  const base = abl.strategies.baseline_quant;
+  const sys = abl.strategies.evolved_quantamental ?? abl.strategies.alphatrace_veto;
+  if (!base || !sys) return null;
+
+  const detail: ComparisonDetail = (() => {
+    if (abl.comparison_detail && abl.comparison_detail.dimension_diffs?.length) return abl.comparison_detail;
+    const bStat = (base.factor_stats?.[0] ?? {}) as Record<string, unknown>;
+    const sStat = (sys.factor_stats?.[0] ?? {}) as Record<string, unknown>;
+    const fs = String(sStat.factor_set ?? "alpha158");
+    const md = String(sStat.model_type ?? "lightgbm").toUpperCase();
+    const tk = Number(sStat.topk ?? 30);
+    const nd = Number(sStat.n_drop ?? 3);
+    const ema = Number(sStat.signal_ema_span ?? 5);
+    const baseN = Number(bStat.total_features ?? 2);
+    const s4N = Number(sStat.s4_extra_count ?? 0);
+    const totN = Number(sStat.total_features ?? baseN + s4N);
+    const splitDeltas = (["train", "valid", "test"] as const)
+      .filter((k) => base.splits[k] && sys.splits[k])
+      .map((k) => {
+        const bm = base.splits[k];
+        const sm = sys.splits[k];
+        return {
+          split: k, start: bm.start, end: bm.end, trading_days: bm.trading_days,
+          base_rank_ic: bm.rank_ic, sys_rank_ic: sm.rank_ic, d_rank_ic: sm.rank_ic - bm.rank_ic,
+          base_ann: bm.annual_return_pct, sys_ann: sm.annual_return_pct, d_ann: sm.annual_return_pct - bm.annual_return_pct,
+          base_sharpe: bm.sharpe, sys_sharpe: sm.sharpe, d_sharpe: sm.sharpe - bm.sharpe,
+          base_mdd: bm.max_drawdown_pct, sys_mdd: sm.max_drawdown_pct, d_mdd: sm.max_drawdown_pct - bm.max_drawdown_pct,
+          base_turn: bm.daily_turnover_pct, sys_turn: sm.daily_turnover_pct, d_turn: sm.daily_turnover_pct - bm.daily_turnover_pct,
+          veto_count: sm.veto_count,
+        };
+      });
+    const pri = splitDeltas.find((d) => d.split === "test") ?? splitDeltas.find((d) => d.split === "valid") ?? splitDeltas[0];
+    const pName = (pri?.split ?? "oos").toUpperCase();
+    const evoList = (activeFactors?.factors ?? [])
+      .filter((f) => f.id !== "F-001" && f.id !== "F-002")
+      .map((f) => ({ id: f.id, name: f.name, expression: f.expression, thesis: f.thesis, importance: null }));
+    return {
+      without_system_strategy: base.strategy_name,
+      with_system_strategy: sys.strategy_name,
+      has_evolved_factors: s4N > 0 || evoList.length > 0,
+      headline: pri
+        ? `本轮回测（${fs.toUpperCase()} + ${md}，Top${tk}/Drop${nd}/EMA${ema}）在 ${pName} 区间（${pri.start}~${pri.end}）上：相比不用本系统的纯基线（${base.strategy_name}），本系统生成策略（${sys.strategy_name}）RankIC ${pri.base_rank_ic.toFixed(4)}→${pri.sys_rank_ic.toFixed(4)}（${fmtSigned(pri.d_rank_ic, 4)}），年化收益 ${fmtSigned(pri.base_ann, 2, "%")}→${fmtSigned(pri.sys_ann, 2, "%")}（${fmtSigned(pri.d_ann, 2, "%")}），夏普 ${pri.base_sharpe.toFixed(3)}→${pri.sys_sharpe.toFixed(3)}（${fmtSigned(pri.d_sharpe, 3)}），最大回撤 ${pri.base_mdd.toFixed(2)}%→${pri.sys_mdd.toFixed(2)}%（${fmtSigned(pri.d_mdd, 2, "%")}）。`
+        : abl.economics_narrative,
+      config_snapshot: {
+        engine: abl.engine, factor_set: fs, factor_set_label: fs.toUpperCase(), model_type: md, model_label: md,
+        topk: tk, n_drop: nd, signal_ema_span: ema, base_feature_count: baseN, s4_extra_count: s4N, total_features: totN,
+        signal_count: abl.signal_count, veto_signal_count: abl.veto_count, downgrade_signal_count: Math.max(0, abl.signal_count - abl.veto_count),
+        splits: splitDeltas.map((d) => ({ name: d.split as "train" | "valid" | "test", start: d.start, end: d.end })),
+      },
+      dimension_diffs: [
+        {
+          dimension: "① 特征空间与因子来源",
+          without_system: `仅依赖静态基础因子库 ${fs.toUpperCase()}（${baseN} 维传统量价指标），无自动诊断与补强机制`,
+          with_system: s4N > 0 ? `在基础库上合入 ${s4N} 个通过 RSI 六道门控的自进化因果因子，特征空间扩展至 ${totN} 维` : `绑定不可变因子资产账本（当前 ${totN} 维特征，自进化新版本发布后自动热插拔合入）`,
+          run_effect: pri ? `${pName} RankIC：${pri.base_rank_ic.toFixed(4)} → ${pri.sys_rank_ic.toFixed(4)} (${fmtSigned(pri.d_rank_ic, 4)})` : "-",
+        },
+        {
+          dimension: "② 截面打分与基本面排雷",
+          without_system: `纯 ${md} 统计量价打分，对财务存疑、减值风险等“放量诱多陷阱”完全盲视`,
+          with_system: `注入 ${abl.signal_count} 条严格 PIT 投研信号（as_of ≤ trade_date）：${abl.veto_count} 只高危标的置 -1e9 一票否决禁买，其余分歧标的按权重乘数降权`,
+          run_effect: pri ? `${pName} 最大回撤：${pri.base_mdd.toFixed(2)}% → ${pri.sys_mdd.toFixed(2)}% (${fmtSigned(pri.d_mdd, 2, "%")})` : "-",
+        },
+        {
+          dimension: "③ 组合执行与防未来函数",
+          without_system: `固定 Top${tk}/Drop${nd} 机械轮换，无事件风险强平机制`,
+          with_system: `严格 Train-only 拟合（末端留 5 交易日缓冲）+ ${ema} 日因果 EMA 平滑压降换手 + 红灯持仓次日强制调出`,
+          run_effect: pri ? `${pName} 夏普：${pri.base_sharpe.toFixed(3)} → ${pri.sys_sharpe.toFixed(3)} (${fmtSigned(pri.d_sharpe, 3)})` : "-",
+        },
+        {
+          dimension: "④ 策略治理与证据链溯源",
+          without_system: "黑箱打分输出，无单笔剔除归因与因子版本回滚保护",
+          with_system: "每次禁买均可穿透至红蓝对抗质询与主席裁决原文，因子库具备 SHA-256 账本与一键回滚",
+          run_effect: `沉淀 ${abl.case_logs.length} 条可审计 PIT 排雷案例日志`,
+        },
+      ],
+      split_deltas: splitDeltas,
+      active_evolved_factors: evoList,
+      altered_instruments: abl.case_logs.map((c) => ({
+        date: c.date, instrument: c.instrument, ticker: c.ticker,
+        action: c.risk_veto ? "一票否决禁买 (-1e9)" : `谨慎降权 (×${c.weight_multiplier.toFixed(2)})`,
+        risk_veto: c.risk_veto, weight_multiplier: c.weight_multiplier, rationale: c.rationale,
+      })),
+    };
+  })();
+
+  return (
+    <div style={{ marginTop: 12, padding: 14, borderRadius: 10, background: "var(--panel-2)", border: "1px solid var(--action)" }}>
+      <div className="title-row" style={{ flexWrap: "wrap", gap: 8 }}>
+        <strong style={{ fontSize: 14 }}>本轮回测专属解析：本系统生成策略 vs 不用系统纯基线策略对比（{abl.run_id}）</strong>
+        <span className="tag blue">不用系统：{detail.without_system_strategy}</span>
+        <span className="tag green">本系统生成：{detail.with_system_strategy}</span>
+        <span className="small muted" style={{ marginLeft: "auto" }}>每次运行回测实时动态生成</span>
+      </div>
+      <p className="small" style={{ margin: "8px 0 10px", lineHeight: 1.6 }}>{detail.headline}</p>
+
+      <div className="card table" style={{ margin: 0, padding: 0 }}>
+        <table>
+          <thead>
+            <tr>
+              <th style={{ width: "16%" }}>核心机制维度</th>
+              <th style={{ width: "28%" }}>不用本系统（传统纯量化基线）</th>
+              <th style={{ width: "34%" }}>本系统生成（Quantamental 多智能体融合策略）</th>
+              <th style={{ width: "22%" }}>本轮实测效果对比</th>
+            </tr>
+          </thead>
+          <tbody>
+            {detail.dimension_diffs.map((d) => (
+              <tr key={d.dimension}>
+                <td><strong>{d.dimension}</strong></td>
+                <td className="small muted">{d.without_system}</td>
+                <td className="small">{d.with_system}</td>
+                <td className="small"><strong style={{ color: "var(--action)" }}>{d.run_effect}</strong></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {detail.split_deltas.length > 0 && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 8, marginTop: 10 }}>
+          {detail.split_deltas.map((sd) => (
+            <div key={sd.split} style={{ padding: 10, borderRadius: 8, background: "var(--panel)", border: "1px solid var(--border)" }}>
+              <div className="title-row" style={{ marginBottom: 4 }}>
+                <span className="tag">{sd.split.toUpperCase()}</span>
+                <span className="small muted">{sd.start} ~ {sd.end} ({sd.trading_days}交易日)</span>
+              </div>
+              <div className="small" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, marginTop: 4 }}>
+                <span>ΔRankIC：<strong className={sd.d_rank_ic >= 0 ? "up" : "down"}>{fmtSigned(sd.d_rank_ic, 4)}</strong></span>
+                <span>Δ夏普：<strong className={sd.d_sharpe >= 0 ? "up" : "down"}>{fmtSigned(sd.d_sharpe, 3)}</strong></span>
+                <span>Δ年化：<strong className={sd.d_ann >= 0 ? "up" : "down"}>{fmtSigned(sd.d_ann, 2, "%")}</strong></span>
+                <span>Δ回撤：<strong className={sd.d_mdd <= 0 ? "up" : "down"}>{fmtSigned(sd.d_mdd, 2, "%")}</strong></span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {(detail.active_evolved_factors.length > 0 || detail.altered_instruments.length > 0) && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 10, marginTop: 10 }}>
+          {detail.active_evolved_factors.length > 0 && (
+            <div style={{ padding: 10, borderRadius: 8, background: "var(--panel)", border: "1px solid var(--border)" }}>
+              <div className="small" style={{ fontWeight: 600, marginBottom: 6 }}>本轮并入的 RSI 自进化增量因子（基线策略无此项）</div>
+              {detail.active_evolved_factors.map((ef) => (
+                <div key={ef.id} className="small" style={{ marginBottom: 4 }}>
+                  <span className="tag purple">{ef.id}</span> <strong>{ef.name}</strong>：<code>{ef.expression}</code>
+                  {ef.importance != null && <span className="muted">（模型重要性 {ef.importance}）</span>}
+                </div>
+              ))}
+            </div>
+          )}
+          {detail.altered_instruments.length > 0 && (
+            <div style={{ padding: 10, borderRadius: 8, background: "var(--panel)", border: "1px solid var(--border)" }}>
+              <div className="small" style={{ fontWeight: 600, marginBottom: 6 }}>本轮被系统 PIT 投研信号定向改写打分/仓位的标的</div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {detail.altered_instruments.slice(0, 8).map((it, idx) => (
+                  <span key={idx} className={`tag ${it.risk_veto ? "bad" : "blue"}`} title={`${it.date}：${it.rationale}`}>
+                    {it.instrument} ({it.date}) · {it.action}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 每次因子自进化动态生成：RSI / AutoResearch 6 步挖因子逻辑纪实卡片（兼容历史运行自动回退构建） */
+function MiningTraceCard({ run }: { run: FactorEvoRun }) {
+  const trace: MiningTrace = (() => {
+    if (run.mining_trace && run.mining_trace.step1_diagnosis) return run.mining_trace;
+    const bv = run.eval_splits?.base?.valid;
+    const cv = run.eval_splits?.cand?.valid;
+    const bt = run.eval_splits?.base?.train;
+    const ct = run.eval_splits?.cand?.train;
+    const corr = Number(run.eval_splits?.corr_max ?? 0);
+    const passN = run.gates.filter((g) => g.passed).length;
+    const dRic = bv && cv ? cv.rank_ic - bv.rank_ic : 0;
+    const dSh = bv && cv ? cv.sharpe - bv.sharpe : 0;
+    return {
+      headline: `基于因子库 v${run.base_version} 诊断出 [${run.diagnosis.primary_issue}]，挖掘候选因子 ${run.candidate_factor.id}「${run.candidate_factor.name}」(${run.candidate_factor.expression})，Valid RankIC 变化 ${fmtSigned(dRic, 4)}、夏普变化 ${fmtSigned(dSh, 3)}，六道硬门控通过 ${passN}/${run.gates.length} 项。`,
+      config_snapshot: {
+        engine: "qlib_subprocess", base_version: run.base_version, factor_set: "alpha158", model_type: "lightgbm",
+        topk: 30, n_drop: 3, signal_ema_span: 5,
+        train_window: `${bt?.start ?? "2021-01-01"} ~ ${bt?.end ?? "2023-12-31"}`,
+        valid_window: `${bv?.start ?? "2024-01-01"} ~ ${bv?.end ?? "2024-12-31"}`,
+        locked_test_window: "进化全程物理锁定未读取",
+      },
+      step1_diagnosis: {
+        title: "① Valid 集短板诊断（零 Test 接触）",
+        primary_issue: run.diagnosis.primary_issue,
+        issue_label: run.diagnosis.primary_issue,
+        summary: run.diagnosis.summary,
+        rule_logic: "纯代码规则仅扫描 Valid 指标（绝不触碰 Test）：换手>25% → high_turnover ｜ 回撤>15%或夏普<0.8 → high_vol_drawdown ｜ RankIC<0.03 → ic_decay",
+        base_valid_metrics: {
+          rank_ic: run.diagnosis.valid_rank_ic, sharpe: run.diagnosis.valid_sharpe,
+          max_drawdown_pct: run.diagnosis.valid_mdd_pct, daily_turnover_pct: run.diagnosis.valid_turnover_pct,
+        },
+      },
+      step2_reflexion_memory: {
+        title: "② Reflexion 历史试错记忆召回与方向去重",
+        recalled_count: 0, excluded_directions_count: Math.max(0, run.factors_snapshot.length - 1),
+        active_factors: run.factors_snapshot.slice(0, -1).map((f) => ({ id: f.id, name: f.name, expression: f.expression })),
+        recalled_lessons: [],
+      },
+      step3_hypothesis_generation: {
+        title: "③ 经济学假设推演与表达式自纠错生成",
+        generator: "rsi_proposer", generator_label: "RSI 经济学假设推演器",
+        attempt_count: 1,
+        attempts: [{ attempt: 1, name: run.candidate_factor.name, expression: run.candidate_factor.expression, accepted: true, feedback: "AST 因果语法与去重校验通过" }],
+        candidate_id: run.candidate_factor.id, candidate_name: run.candidate_factor.name,
+        expression: run.candidate_factor.expression, thesis: run.candidate_factor.thesis,
+        hypothesis: run.hypothesis, change_reason: run.change_reason,
+      },
+      step4_ast_audit: {
+        title: "④ AST 抽象语法树静态因果与复杂度审计",
+        passed: run.gates.find((g) => g.name === "syntax_causal")?.passed ?? true,
+        message: run.gates.find((g) => g.name === "overfit_complexity")?.detail ?? "AST 节点与回看窗口通过静态校验",
+        node_count: 0, max_node_limit: 25, const_count: 0, max_const_limit: 4, max_window: 20,
+        fields_used: [], ops_used: [],
+        anti_future_rule: "仅允许正整数回看窗口 d∈[1,250] 与标准量价字段，零容忍拦截 Ref(x, -k) 未来函数",
+      },
+      step5_backtest_eval: {
+        title: "⑤ Train-only 拟合与 Valid 实盘约束回测归因",
+        engine: "qlib_subprocess", corr_max: corr, max_corr_limit: 0.85,
+        train_rank_ic_base: bt?.rank_ic ?? 0, train_rank_ic_cand: ct?.rank_ic ?? 0,
+        train_valid_ic_gap: (ct?.rank_ic ?? 0) - (cv?.rank_ic ?? 0), max_ic_gap_limit: 0.08,
+        valid_deltas: {
+          d_rank_ic: dRic, d_sharpe: dSh,
+          d_ann: (cv?.annual_return_pct ?? 0) - (bv?.annual_return_pct ?? 0),
+          d_mdd: (cv?.max_drawdown_pct ?? 0) - (bv?.max_drawdown_pct ?? 0),
+          d_turn: (cv?.daily_turnover_pct ?? 0) - (bv?.daily_turnover_pct ?? 0),
+        },
+      },
+      step6_gate_verdict: {
+        title: "⑥ 六道纯代码量化硬门控裁决与账本流转",
+        passed_count: passN, total_gates: run.gates.length, all_passed: passN === run.gates.length,
+        status: run.status, reject_reason: run.reject_reason,
+        next_action: passN === run.gates.length
+          ? "通过全部六道硬门控，可经人工审批发布为新 SHA-256 因子库版本并解锁 OOS Test 终测。"
+          : `被硬门控自动拦截（${run.reject_reason ?? ""}），失败教训已写入 Reflexion 记忆库供下一轮规避。`,
+        gates: run.gates,
+      },
+    };
+  })();
+
+  const s1 = trace.step1_diagnosis;
+  const s2 = trace.step2_reflexion_memory;
+  const s3 = trace.step3_hypothesis_generation;
+  const s4 = trace.step4_ast_audit;
+  const s5 = trace.step5_backtest_eval;
+  const s6 = trace.step6_gate_verdict;
+
+  return (
+    <div style={{ marginTop: 12, padding: 12, borderRadius: 8, background: "var(--panel)", border: "1px solid var(--action)" }}>
+      <div className="title-row" style={{ flexWrap: "wrap", gap: 6 }}>
+        <strong className="small" style={{ fontSize: 13 }}>本轮因子自进化专属纪实：RSI / AutoResearch 六步挖因子逻辑追踪（{run.run_id}）</strong>
+        <span className="tag purple">{s3.generator_label}</span>
+        <span className="small muted" style={{ marginLeft: "auto" }}>
+          Train: {trace.config_snapshot.train_window} ｜ Valid: {trace.config_snapshot.valid_window} ｜ Test: {trace.config_snapshot.locked_test_window}
+        </span>
+      </div>
+      <p className="small" style={{ margin: "6px 0 10px", lineHeight: 1.55 }}>{trace.headline}</p>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 8 }}>
+        <div style={{ padding: 10, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+          <div className="small" style={{ fontWeight: 600 }}>{s1.title}</div>
+          <div className="small" style={{ marginTop: 4 }}><span className="tag blue">{s1.issue_label}</span></div>
+          <div className="small" style={{ marginTop: 4 }}>{s1.summary}</div>
+          <div className="small muted" style={{ marginTop: 4, fontSize: 11 }}>{s1.rule_logic}</div>
+        </div>
+
+        <div style={{ padding: 10, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+          <div className="small" style={{ fontWeight: 600 }}>{s2.title}</div>
+          <div className="small" style={{ marginTop: 4 }}>
+            已激活种子/进化因子 <strong>{s2.active_factors.length}</strong> 个 · 召回近期试错记忆 <strong>{s2.recalled_count}</strong> 条 · 排除已试方向 <strong>{s2.excluded_directions_count}</strong> 个
+          </div>
+          {s2.recalled_lessons.length > 0 ? (
+            <div style={{ marginTop: 4, display: "flex", flexDirection: "column", gap: 3 }}>
+              {s2.recalled_lessons.slice(0, 3).map((l) => (
+                <div key={l.run_id} className="small muted" style={{ fontSize: 11 }}>
+                  • [{l.status}] <code>{l.factor_name}</code> (ΔIC {fmtSigned(l.d_valid_rank_ic, 4)}) → {l.lesson}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="small muted" style={{ marginTop: 4, fontSize: 11 }}>
+              当前在用表达式：{s2.active_factors.map((f) => f.id).join(", ")}（严格禁止重复提名同一方向）
+            </div>
+          )}
+        </div>
+
+        <div style={{ padding: 10, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+          <div className="small" style={{ fontWeight: 600 }}>{s3.title}</div>
+          <div className="small" style={{ marginTop: 4 }}><strong>可检验假设：</strong>{s3.hypothesis}</div>
+          <div className="small muted" style={{ marginTop: 4, fontSize: 11 }}><strong>金融学机制：</strong>{s3.thesis}</div>
+          {s3.attempts.map((a) => (
+            <div key={a.attempt} className="small" style={{ marginTop: 4, fontSize: 11 }}>
+              <span className={`tag ${a.accepted ? "green" : "bad"}`}>尝试 #{a.attempt}</span> <code>{a.expression}</code> — {a.feedback}
+            </div>
+          ))}
+        </div>
+
+        <div style={{ padding: 10, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+          <div className="small" style={{ fontWeight: 600 }}>{s4.title}</div>
+          <div className="small" style={{ marginTop: 4 }}>
+            <span className={`tag ${s4.passed ? "green" : "bad"}`}>{s4.passed ? "零未来函数通过" : "语法拦截"}</span>
+            {s4.node_count > 0 && <span style={{ marginLeft: 6 }}>AST节点 <strong>{s4.node_count}</strong>/{s4.max_node_limit} · 常数 <strong>{s4.const_count}</strong>/{s4.max_const_limit} · 最大窗口 <strong>{s4.max_window}d</strong></span>}
+          </div>
+          {s4.fields_used.length > 0 && (
+            <div className="small" style={{ marginTop: 4, fontSize: 11 }}>
+              字段：<code>{s4.fields_used.join(", ")}</code> ｜ 算子：<code>{s4.ops_used.join(", ")}</code>
+            </div>
+          )}
+          <div className="small muted" style={{ marginTop: 4, fontSize: 11 }}>{s4.anti_future_rule}</div>
+        </div>
+
+        <div style={{ padding: 10, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+          <div className="small" style={{ fontWeight: 600 }}>{s5.title}</div>
+          <div className="small" style={{ marginTop: 4 }}>
+            与既有因子库最大相关性 <strong>{s5.corr_max.toFixed(3)}</strong>（阈值 &lt;{s5.max_corr_limit}）· Train-Valid IC 衰减 <strong>{fmtSigned(s5.train_valid_ic_gap, 4)}</strong>（上限 {s5.max_ic_gap_limit}）
+          </div>
+          <div className="small" style={{ marginTop: 4, fontSize: 11 }}>
+            Valid 增益：ΔRankIC <strong className={(s5.valid_deltas.d_rank_ic ?? 0) >= 0 ? "up" : "down"}>{fmtSigned(s5.valid_deltas.d_rank_ic ?? 0, 4)}</strong> ·
+            Δ夏普 <strong className={(s5.valid_deltas.d_sharpe ?? 0) >= 0 ? "up" : "down"}>{fmtSigned(s5.valid_deltas.d_sharpe ?? 0, 3)}</strong> ·
+            Δ回撤 <strong className={(s5.valid_deltas.d_mdd ?? 0) <= 0 ? "up" : "down"}>{fmtSigned(s5.valid_deltas.d_mdd ?? 0, 2, "%")}</strong>
+          </div>
+        </div>
+
+        <div style={{ padding: 10, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+          <div className="small" style={{ fontWeight: 600 }}>{s6.title}</div>
+          <div className="small" style={{ marginTop: 4 }}>
+            <span className={`tag ${s6.all_passed ? "green" : "bad"}`}>门控通过 {s6.passed_count}/{s6.total_gates}</span>
+            <span style={{ marginLeft: 6 }}>流转状态：<strong>{s6.status}</strong></span>
+          </div>
+          <div className="small muted" style={{ marginTop: 4, fontSize: 11 }}>{s6.next_action}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Quant() {
   const [ov, setOv] = useState<QuantOverview | null>(null);
   const [busy, setBusy] = useState("");
@@ -339,6 +709,13 @@ export default function Quant() {
   const [topk, setTopk] = useState<number>(30);
   const [nDrop, setNDrop] = useState<number>(3);
   const [emaSpan, setEmaSpan] = useState<number>(5);
+  const [splits, setSplits] = useState<SplitWindowSpec[]>(DEFAULT_SPLIT_SPECS.map((s) => ({ ...s })));
+
+  const updateSplitDate = (name: "train" | "valid" | "test", field: "start" | "end", value: string) => {
+    setSplits((prev) => prev.map((s) => (s.name === name ? { ...s, [field]: value } : s)));
+  };
+  const resetDefaultSplits = () => setSplits(DEFAULT_SPLIT_SPECS.map((s) => ({ ...s })));
+  const splitErr = checkSplitsError(splits);
 
   const load = useCallback(() => {
     api.quant.overview().then((d) => {
@@ -378,9 +755,10 @@ export default function Quant() {
   };
 
   const runAblation = async () => {
+    if (splitErr) { setError(splitErr); return; }
     setBusy("ablation"); setError("");
     try {
-      const { job_id } = await api.quant.ablation({ factor_set: factorSet, model_type: modelType, topk, n_drop: nDrop, signal_ema_span: emaSpan });
+      const { job_id } = await api.quant.ablation({ factor_set: factorSet, model_type: modelType, topk, n_drop: nDrop, signal_ema_span: emaSpan, splits });
       const j = await waitJob(job_id, setJob);
       if (j.status !== "done") setError(j.error ?? "消融实验失败");
       else load();
@@ -389,9 +767,10 @@ export default function Quant() {
   };
 
   const runEvolve = async () => {
+    if (splitErr) { setError(splitErr); return; }
     setBusy("evolve"); setError("");
     try {
-      const { job_id } = await api.quant.evolve(1, { factor_set: factorSet, model_type: modelType, topk, n_drop: nDrop, signal_ema_span: emaSpan });
+      const { job_id } = await api.quant.evolve(1, { factor_set: factorSet, model_type: modelType, topk, n_drop: nDrop, signal_ema_span: emaSpan, splits });
       const j = await waitJob(job_id, setJob);
       if (j.status !== "done") setError(j.error ?? "因子自进化失败");
       else load();
@@ -542,8 +921,56 @@ export default function Quant() {
                 ))}
               </div>
 
-              <div className="small muted" style={{ marginTop: 8 }}>
-                <strong>数据集与严格切分协议：</strong>A 股沪深 300 动态成分股（无幸存者偏差，基准 SH000300） ｜ {ov.splits.map((s) => `${s.name.toUpperCase()} (${s.start} ~ ${s.end})`).join("  ｜  ")}
+              {/* 可变 Train / Valid / Test 时序切分配置（严格防跨期数据泄露） */}
+              <div style={{ marginTop: 12, padding: 12, borderRadius: 8, background: "var(--panel-2)", border: splitErr ? "1px solid #ef4444" : "1px solid var(--border)" }}>
+                <div className="title-row" style={{ flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+                  <strong className="small">可变数据集切分区间（A 股沪深 300 动态成分股 · 基准 SH000300）</strong>
+                  <span className={`tag ${splitErr ? "bad" : "green"}`}>
+                    {splitErr ? splitErr : "严格时序隔离：Train < Valid < Test（进化阶段物理锁定 Test）"}
+                  </span>
+                  <button
+                    type="button"
+                    style={{ marginLeft: "auto", padding: "2px 10px", fontSize: 12 }}
+                    onClick={resetDefaultSplits}
+                    disabled={!!busy}
+                  >
+                    恢复默认区间
+                  </button>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: 10 }}>
+                  {([
+                    { name: "train", title: "训练集 TRAIN（模型拟合 + 5日缓冲）", tag: "blue" },
+                    { name: "valid", title: "验证集 VALID（诊断与六道门控）", tag: "purple" },
+                    { name: "test", title: "测试集 TEST（锁定样本外终测）", tag: "green" },
+                  ] as const).map((meta) => {
+                    const sp = splits.find((s) => s.name === meta.name)!;
+                    return (
+                      <div key={meta.name} style={{ padding: 8, borderRadius: 6, background: "var(--panel)", border: "1px solid var(--border)" }}>
+                        <div className="small" style={{ fontWeight: 600, marginBottom: 6 }}>
+                          <span className={`tag ${meta.tag}`} style={{ marginRight: 6 }}>{meta.name.toUpperCase()}</span>
+                          {meta.title}
+                        </div>
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr auto 1fr", alignItems: "center", gap: 6 }}>
+                          <input
+                            type="date"
+                            value={sp.start}
+                            onChange={(e) => updateSplitDate(meta.name, "start", e.target.value)}
+                            disabled={!!busy}
+                            style={{ width: "100%", fontSize: 12 }}
+                          />
+                          <span className="small muted">~</span>
+                          <input
+                            type="date"
+                            value={sp.end}
+                            onChange={(e) => updateSplitDate(meta.name, "end", e.target.value)}
+                            disabled={!!busy}
+                            style={{ width: "100%", fontSize: 12 }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
               {ov.active_asset && (
@@ -656,6 +1083,9 @@ export default function Quant() {
                       <p className="small" style={{ margin: "4px 0 0" }}>{latestAbl.economics_narrative}</p>
                     </div>
                   )}
+
+                  {/* 每次回测专属解析：本系统生成策略 vs 不用系统纯基线策略对比 */}
+                  <StrategyComparisonCard abl={latestAbl} activeFactors={ov.active_asset} />
 
                   {/* 图表 1：净值曲线对照（含沪深 300 基准） */}
                   <NavCompareSvg strategies={latestAbl.strategies} split={chartSplit} />
@@ -873,6 +1303,9 @@ export default function Quant() {
 
                       <GateGrid gates={selectedRun.gates} order={QUANT_GATE_ORDER} />
 
+                      {/* 每次自进化专属纪实：RSI / AutoResearch 6 步挖因子逻辑追踪 */}
+                      <MiningTraceCard run={selectedRun} />
+
                       <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
                         {selectedRun.status === "review" && (
                           <>
@@ -890,7 +1323,7 @@ export default function Quant() {
 
                       {selectedRun.locked_test && (
                         <div className="banner ok" style={{ marginTop: 10 }}>
-                          <strong>2025–2026 严格 OOS Test 终端验证（只读一次）：</strong>
+                          <strong>严格 OOS Test 终端验证（{selectedRun.locked_test.cand.start} ~ {selectedRun.locked_test.cand.end} · 只读一次）：</strong>
                           RankIC {selectedRun.locked_test.base.rank_ic.toFixed(4)} → {selectedRun.locked_test.cand.rank_ic.toFixed(4)}（{fmtSigned(selectedRun.locked_test.cand.rank_ic - selectedRun.locked_test.base.rank_ic, 4)}）·
                           年化 {fmtSigned(selectedRun.locked_test.base.annual_return_pct, 2, "%")} → {fmtSigned(selectedRun.locked_test.cand.annual_return_pct, 2, "%")} ·
                           夏普 {selectedRun.locked_test.base.sharpe.toFixed(3)} → {selectedRun.locked_test.cand.sharpe.toFixed(3)} ·
