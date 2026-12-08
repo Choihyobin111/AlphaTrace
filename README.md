@@ -11,11 +11,10 @@ AlphaTrace 将**多智能体红蓝对抗投研（Agent Teams）**、**Qlib 工�
 
 ## 开源声明与本组增量贡献
 
-本项目多智能体投研基座参考并基于开源项目 **`zhengyan-agent`**，本组在此基础上重构升级为 **AlphaTrace**，独立完成的核心增量模块包括：
-1. **Qlib 独立进程实盘回测引擎**（`qlib_bridge/run_qlib.py`、`src/advisor/quant/engine.py`）：集成 5 套基础因子库（`Alpha158` / `Alpha360` / `Alpha158 精选` / `A 股经典 16 因子` / `自进化因子库`）× 6 种截面打分模型（`LightGBM` / `HistGBM` / `RandomForest` / `Ridge` / `ElasticNet` / `MLP`）、Train 内早停防泄露、5 日因果 EMA 平滑与复利净值回撤计算；
-2. **决策档案 → 严格 PIT 风控掩码与三路消融系统**（`src/advisor/quant/signals.py`、`src/advisor/quant/ablation.py`）；
-3. **S4 AutoResearch 反思式因子自进化引擎**（`src/advisor/quant/expressions.py`、`src/advisor/quant/autoresearch.py`）：AST 静态物理防未来函数、Reflexion 失败反思记忆、六道量化硬门控与锁定 OOS Test 验证；
-4. **公网容器化部署与量化可视化看板**（`Dockerfile`、`deploy/docker-compose.prod.yml`、`web/src/pages/Quant.tsx` 等）。
+本项目投研助手底座参考并基于接入 DeepSeek 的开源项目 **`zhengyan-agent`**（原项目已完成基础的**研究台、决策档案、订阅与复核**功能）；本组在此基础上设计并重构升级为 **AlphaTrace**，独立完成的核心增量工作包括：
+1. **深度研究中的多专家红蓝对抗质询环节（Agent Teams）**（`src/advisor/experts/`、`src/advisor/graph/deep.py`）：多专家首轮隔离取证 → 反证官红蓝交叉质询 → 主席按证据裁决 + `Verifier` 数值复算；
+2. **双闭环受控自进化系统（RSI + S4 AutoResearch）**（`src/advisor/rsi/`、`src/advisor/quant/autoresearch.py`、`expressions.py`）：外层投研资产自进化（S1 经验库 / S2 路由 / S3 检索模板 + 三臂对照 + 六道门控）与量化因子自进化（S4 Reflexion 反思 + AST 物理防未来函数 + 六道量化硬门控）；
+3. **投研建议向 Qlib 量化系统的严格 PIT 转换与实盘验证**（`src/advisor/quant/signals.py`、`ablation.py`、`engine.py`、`qlib_bridge/run_qlib.py`）：决策档案转为严格 PIT 风控掩码修正截面预测分，集成 5 套基础因子库 × 6 种截面打分模型，并完成腾讯云公网容器化部署与前端量化看板重构。
 
 ## 助教一键复现主实验（推荐顺序）
 

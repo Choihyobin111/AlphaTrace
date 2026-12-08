@@ -22,12 +22,11 @@
 
 根据课程评分说明第 1 页“学术诚实与数据披露”要求，本组在此明确声明开源基座与本组独立完成的增量工作：
 
-- **参考与复用基座**：本项目的底层多智能体投研编排框架参考并基于开源项目 **`zhengyan-agent`**（多专家辩论、证据分级与 RSI 账本基础结构）。
-- **本组独立完成的全部核心增量开发（重构升级为 AlphaTrace 基本面量化框架）**：
-  1. **Qlib 独立进程实盘回测桥接层**（`qlib_bridge/run_qlib.py`、`src/advisor/quant/engine.py`）：解决 `pyqlib` 与主环境 `pandas>=3` 的依赖冲突，接入真实 A 股沪深 300 动态成分股数据（`2000–2026`），实现 **5 套基础因子库**（`Alpha158`、`Alpha360`、`Alpha158 精选`、`A 股经典 16 因子`、`自进化因子库`）× **6 种截面打分模型**（`LightGBM`、`HistGBM`、`RandomForest`、`Ridge`、`ElasticNet`、`MLP`）及本地 Parquet 缓存加速、复利净值回撤计算与因果 EMA 平滑执行。
-  2. **决策档案 → 严格 PIT 风控掩码与三路消融系统**（`src/advisor/quant/signals.py`、`src/advisor/quant/ablation.py`）：将多专家红蓝对抗的文字研报转化为确定性、无未来函数（`as_of ≤ trade_date`）的结构化风控指令（`risk_veto` / `weight_multiplier`），直接修正 Qlib 截面预测分并自动生成完整实盘消融报告与红蓝辩论案例日志。
-  3. **S4 AutoResearch 反思式因子自进化引擎**（`src/advisor/quant/expressions.py`、`src/advisor/quant/autoresearch.py`）：实现 AST 静态语法树物理拦截未来函数 `Ref(x, -k)`、基于历史试错日志的 Reflexion 反思生成闭环、6 道纯代码量化硬门控、人工审批发布/一键回滚与锁定 2025–2026 OOS Test 只读终测。
-  4. **公网容器化部署与前端可视化重构**（`Dockerfile`、`deploy/docker-compose.prod.yml`、`web/src/pages/Quant.tsx`、`Rsi.tsx`、`System.tsx`、`Landing.tsx`）：在 2C4G 腾讯云服务器上实现带隔离 `pyqlib` 环境的一键上线，并在前端新增交互式参数选择、4 步打分公式流卡片及 5 大可视化图表。
+- **参考与复用基座**：本项目的投研助手底座基于接入 DeepSeek 的开源项目 **`zhengyan-agent`**，原项目已完成基础的**研究台、决策档案、订阅与复核**功能。
+- **本组在此基础上设计并实现（含 Vibe Coding 工程落地）的三大核心增量工作**：
+  1. **深度研究中的多专家红蓝对抗质询环节（Agent Teams）**（`src/advisor/experts/`、`src/advisor/graph/deep.py`）：设计“多专家首轮隔离并行取证 → 黑板汇总 → 反证官红蓝交叉质询 → 专家回应 → 主席按证据裁决 + `Verifier` `Decimal` 数值复算”的多轮对抗机制，系统性消除单大模型投研幻觉。
+  2. **双闭环受控自进化系统（RSI + S4 AutoResearch）**（`src/advisor/rsi/`、`src/advisor/quant/autoresearch.py`、`expressions.py`）：设计外层投研资产自进化（S1 经验库 / S2 路由参数 / S3 检索模板，含坏案例收集、三臂反事实对照、六道门控与一键回滚）以及量化因子自进化（S4 AutoResearch：Valid 诊断 → Reflexion 失败反思生成公式 → AST 物理防未来函数 → 六道量化硬门控 → 审批发布与锁定 OOS Test 验证）。
+  3. **投研建议向 Qlib 量化系统的严格 PIT 转换与公网实盘验证**（`src/advisor/quant/signals.py`、`ablation.py`、`engine.py`、`qlib_bridge/run_qlib.py`、`web/src/pages/Quant.tsx`）：将红蓝对抗决策档案结构化为无未来函数（`as_of ≤ trade_date`）的风控掩码（`risk_veto` / `weight_multiplier`）修正 Qlib 截面预测分；搭建独立进程 Qlib 实盘引擎（5 套基础因子库 × 6 种截面打分模型，覆盖 2000–2026 沪深 300 动态成分股）并完成腾讯云公网容器化部署与前端可视化重构。
 
 ---
 
