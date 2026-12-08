@@ -1,11 +1,47 @@
-# AlphaTrace · 可信金融投研与量化验证 Agent
+# AlphaTrace · 多智能体红蓝对抗与双闭环受控自进化基本面量化框架
 
-输入一个 股票研究问题，双轴路由选择流程：快查、标准研究（单 Agent + 业绩复核 SOP）或争议深研（多专家 + 反证官 + 主席）。
-输出**可追溯、可复核**的研究底稿，写入带版本链的决策档案。
+> **《量化金融与深度学习》期末项目（方向三：AI 前沿框架的探索）**  
+> 仅用于学术研究与历史模拟回测，不构成投资建议，不承诺收益，不执行任何真实交易。
 
-> 仅研究与模拟，不构成投资建议，不承诺收益，不执行任何交易。
+AlphaTrace 将**多智能体红蓝对抗投研（Agent Teams）**、**Qlib 工业级实盘回测（`Alpha158/360 + LightGBM/Ridge/MLP`）**与**双闭环受控自进化（S1–S3 系统自进化 + S4 AutoResearch 因子自进化）**融为一体：上游由 LLM 结合历史失败反思（Reflexion）挖掘严格因果 Alpha 因子并过六道量化硬门控；下游由多专家红蓝对抗产出的可溯源决策档案转为严格 PIT 风控掩码（`risk_veto` / `weight_multiplier`），直接修正 Qlib 截面预测分并完成沪深 300 实盘消融验证。
 
-## 快速开
+- 📄 **完整期末项目研究报告**：[docs/FINAL_REPORT.md](docs/FINAL_REPORT.md)
+- 📄 **Qlib 融合说明与桥接细节**：[qlib_bridge/README.md](qlib_bridge/README.md)
+- 📄 **腾讯云公网部署指南**：[deploy/TENCENT_CLOUD_DEPLOY.md](deploy/TENCENT_CLOUD_DEPLOY.md)
+
+## 开源声明与本组增量贡献
+
+本项目多智能体投研基座参考并基于开源项目 **`zhengyan-agent`**，本组在此基础上重构升级为 **AlphaTrace**，独立完成的核心增量模块包括：
+1. **Qlib 独立进程实盘回测引擎**（`qlib_bridge/run_qlib.py`、`src/advisor/quant/engine.py`）：集成 5 套基础因子库（`Alpha158` / `Alpha360` / `Alpha158 精选` / `A 股经典 16 因子` / `自进化因子库`）× 6 种截面打分模型（`LightGBM` / `HistGBM` / `RandomForest` / `Ridge` / `ElasticNet` / `MLP`）、Train 内早停防泄露、5 日因果 EMA 平滑与复利净值回撤计算；
+2. **决策档案 → 严格 PIT 风控掩码与三路消融系统**（`src/advisor/quant/signals.py`、`src/advisor/quant/ablation.py`）；
+3. **S4 AutoResearch 反思式因子自进化引擎**（`src/advisor/quant/expressions.py`、`src/advisor/quant/autoresearch.py`）：AST 静态物理防未来函数、Reflexion 失败反思记忆、六道量化硬门控与锁定 OOS Test 验证；
+4. **公网容器化部署与量化可视化看板**（`Dockerfile`、`deploy/docker-compose.prod.yml`、`web/src/pages/Quant.tsx` 等）。
+
+## 助教一键复现主实验（推荐顺序）
+
+```bash
+# 1. 安装主环境并跑通 122 个离线单元测试（不联网、无需 API Key）
+uv sync
+QLIB_PYTHON="" QLIB_DATA_DIR="" .venv/bin/python -m pytest -q
+
+# 2. 搭建隔离 Qlib 环境并下载真实 A 股数据（2000–2026 动态沪深 300 成分股）
+uv venv ~/.venvs/qlib-env --python 3.10
+uv pip install --python ~/.venvs/qlib-env/bin/python -r qlib_bridge/requirements-qlib.txt pyarrow
+mkdir -p ~/.qlib/qlib_data/cn_data
+curl -fSL -o /tmp/qlib_bin.tar.gz https://github.com/chenditc/investment_data/releases/latest/download/qlib_bin.tar.gz
+tar -xzf /tmp/qlib_bin.tar.gz -C ~/.qlib/qlib_data/cn_data --strip-components=1
+
+# 3. 启动 MongoDB，复制 .env.example 为 .env 并填入 DEEPSEEK_API_KEY、QLIB_PYTHON、QLIB_DATA_DIR
+docker compose up -d mongo
+cp .env.example .env
+
+# 4. 按顺序复现主实验（严格 Train 2021-2023 / Valid 2024 / Test 2025-2026 切分）
+.venv/bin/python -m advisor.cli quant export-signals      # 导出严格 PIT 风控信号
+.venv/bin/python -m advisor.cli quant ablation            # 运行 Alpha158+LightGBM 三路消融
+.venv/bin/python -m advisor.cli quant evolve --rounds 3   # 运行 S4 AutoResearch 因子自进化
+```
+
+## 快速开始（Web 端与 Docker 部署）
 
 ### 方式一：Docker 一键启动（推荐，Windows / macOS / Linux 通用）
 
