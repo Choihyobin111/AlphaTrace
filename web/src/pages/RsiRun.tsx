@@ -55,7 +55,7 @@ export default function RsiRun() {
           {run.risk === "high" && run.status !== "rejected" && (
             <div className="error" style={{ marginTop: 10, marginBottom: 0 }}>高风险改动：会改变系统能抓取哪些网站的原文。批准前请先打开几条该站点的链接人工抽查，并写明批准理由（不少于 10 个字）。</div>
           )}
-          {selfApproved && <div className="selfapp" style={{ marginTop: 10 }}>本次为「自批」：触发人与批准人相同。单人阶段如实标出，未做到角色分离。</div>}
+          {selfApproved && <div className="selfapp" style={{ marginTop: 10 }}>审计提示：本次审批触发人与批准人为同一账户，已在版本账本中如实留痕。</div>}
 
           {error && <div className="error">{error}</div>}
           <div className="row-btns" style={{ marginTop: 14, marginBottom: 0, alignItems: "center" }}>

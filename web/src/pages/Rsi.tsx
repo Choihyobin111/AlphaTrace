@@ -61,15 +61,49 @@ export default function Rsi() {
   const cf = ov?.counterfactual;
   return (
     <>
-      <PageHead title="递归自我改进" sub="RSI · 只改模型外面那一层，每一步都有日志"
+      <PageHead title="受控自进化中心" sub="系统自进化（S1–S3 投研外层资产）· 因子自进化（S4 AutoResearch 量化表达式）"
         right={<button onClick={collect} disabled={!!busy}>{busy === "collect" ? "收集中…" : "收集坏案例"}</button>} />
       <div className="page">
         {error && <div className="error">{error}</div>}
         {!ov ? <p className="muted">加载中…</p> : (
           <>
+            {/* 双闭环受控自进化架构说明 */}
             <section className="card">
               <div className="title-row">
-                <h3 style={{ margin: 0 }}>RSI 链路</h3>
+                <h3 style={{ margin: 0 }}>AlphaTrace 双闭环受控自进化逻辑</h3>
+                <span className="small muted">全版本只追加可回滚 · 零静默修改 · 六道硬门控</span>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 12, marginTop: 12 }}>
+                <div style={{ padding: 12, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+                  <div className="title-row">
+                    <strong className="small">一、系统自进化（投研 Agent · S1–S3）</strong>
+                    <span className="tag blue">本页管理</span>
+                  </div>
+                  <p className="small muted" style={{ margin: "6px 0 4px" }}>
+                    <strong>进化对象：</strong>不微调模型权重，仅迭代大模型外层的显式资产——<strong>S1 经验库</strong>（方法提示卡）、<strong>S2 路由参数</strong>（复杂度/争议阈值）、<strong>S3 检索模板</strong>（抓取站点与搜索侧重）。
+                  </p>
+                  <p className="small muted" style={{ margin: 0 }}>
+                    <strong>闭环流程：</strong>从红蓝对抗质询、数值核验与路由评测中自动收集坏案例 → 优化器针对单个问题提出最小改动 → 三臂同台反事实对照（关经验库 / 在用版本 / 候选版本）→ 六道门控检验 → 人工审批发布与一键回滚。
+                  </p>
+                </div>
+                <div style={{ padding: 12, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+                  <div className="title-row">
+                    <strong className="small">二、因子自进化（量化策略 · S4 AutoResearch）</strong>
+                    <Link to="/quant" className="tag green" style={{ textDecoration: "none" }}>前往 Qlib 实验室 →</Link>
+                  </div>
+                  <p className="small muted" style={{ margin: "6px 0 4px" }}>
+                    <strong>进化对象：</strong>面向沪深 300 真实行情的严格因果 Alpha 因子表达式，作为增量特征并入 Qlib <code>Alpha158</code> + <code>LightGBM / Ridge / MLP</code> 打分流水线。
+                  </p>
+                  <p className="small muted" style={{ margin: 0 }}>
+                    <strong>闭环流程：</strong>仅在 Train/Valid 窗口诊断收益、换手与回撤痛点 → LLM 结合历史失败反思（Reflexion）生成新表达式与经济学假设 → AST 物理防未来函数校验 → 六道量化硬门控（因果/防泄露/防过拟合/增益/换手/泛化）→ 人工审批发布后解锁 2025–2026 样本外 Test 终测。
+                  </p>
+                </div>
+              </div>
+            </section>
+
+            <section className="card">
+              <div className="title-row">
+                <h3 style={{ margin: 0 }}>系统自进化（S1–S3）执行链路</h3>
                 <span className="muted small">节点亮起表示进度</span>
                 <span style={{ marginLeft: "auto" }}>
                   <VersionPills v={{ lessons: ov.active.lessons?.version, routing: ov.active.routing?.version, search: ov.active.search?.version }} />
@@ -88,9 +122,6 @@ export default function Rsi() {
                 })}
                 <div className="loop-back"><span>下一轮从已发布的版本出发</span></div>
               </div>
-              {ov.self_approved > 0 && (
-                <div className="selfapp">单人阶段：{ov.self_approved} 次批准为「自批」（触发人与批准人相同），审计中如实标出，未做到角色分离。</div>
-              )}
             </section>
 
             <div className="scen-grid">

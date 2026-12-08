@@ -442,7 +442,12 @@ class QuantLab:
         signals = export_agent_signals(self.deps.repo, self.open_alerts)
         return [s.model_dump(mode="json") for s in signals]
 
-    def run_ablation(self, log: Callable[[str], None] = lambda m: None) -> AblationRun:
+    def run_ablation(
+        self,
+        log: Callable[[str], None] = lambda m: None,
+        factor_set: str = "alpha158",
+        model_type: str = "lightgbm",
+    ) -> AblationRun:
         self.ledger.bootstrap()
         active = self.ledger.active_asset()
         return run_ablation(
@@ -450,13 +455,21 @@ class QuantLab:
             open_alerts_fn=self.open_alerts,
             active_factors=active.factors if active else None,
             include_test=True,
+            factor_set=factor_set,
+            model_type=model_type,
             log=log,
         )
 
     def get_ablation(self, run_id: str) -> dict[str, Any] | None:
         return self.deps.repo.db.quant_ablation_runs.find_one({"run_id": run_id}, projection={"_id": 0})
 
-    def evolve_step(self, actor: str = "owner", log: Callable[[str], None] = lambda m: None) -> FactorEvoRun:
+    def evolve_step(
+        self,
+        actor: str = "owner",
+        log: Callable[[str], None] = lambda m: None,
+        factor_set: str = "alpha158",
+        model_type: str = "lightgbm",
+    ) -> FactorEvoRun:
         """执行一轮完整的 S4 AutoResearch：仅在 Train/Valid 上诊断、提议、回测与六道门控，绝不碰 Test。"""
         self.ledger.bootstrap()
         base = self.ledger.active_asset()
@@ -466,8 +479,11 @@ class QuantLab:
         use_qlib = isinstance(backend, QlibSubprocessBackend)
 
         if use_qlib:
-            log(f"1/4 使用真实 pyqlib 评估当前基线因子库 v{base.version} 在 Train/Valid 的表现…")
-            base_rep = backend.run_backtest(base.factors, splits=train_valid, strategy_name=f"v{base.version} 基线")
+            log(f"1/4 使用 Qlib ({factor_set} + {model_type}) 评估当前基线因子库 v{base.version} 在 Train/Valid 的表现…")
+            base_rep = backend.run_backtest(
+                base.factors, splits=train_valid, strategy_name=f"v{base.version} 基线",
+                factor_set=factor_set, model_type=model_type,
+            )
         else:
             panel, _ = generate_demo_panel()
             log(f"1/4 评估当前基线因子库 v{base.version} 在 Train/Valid 的表现…")
@@ -481,7 +497,10 @@ class QuantLab:
 
         log(f"3/4 在 Train/Valid 上评测候选因子 {cand_factor.id} ({cand_factor.name})…")
         if use_qlib:
-            cand_rep = backend.run_backtest(cand_factors, splits=train_valid, strategy_name="候选因子库")
+            cand_rep = backend.run_backtest(
+                cand_factors, splits=train_valid, strategy_name="候选因子库",
+                factor_set=factor_set, model_type=model_type,
+            )
             corr_max = float(
                 (cand_rep.factor_stats[0].get("max_corr_with_existing", 0.0)) if cand_rep.factor_stats else 0.0
             )

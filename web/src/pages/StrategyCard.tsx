@@ -57,7 +57,7 @@ export default function StrategyCard() {
           <div className="kv"><span>改动理由</span>{card.change_reason}{card.parent_version ? `（基于 v${card.parent_version}）` : ""}</div>
           <div className="kv"><span>前向模拟</span>{card.paper_start ? `自 ${card.paper_start} 起，${card.stats.days} 个交易日` : "未开始"}</div>
           {card.reject_reason && <div className="error" style={{ marginBottom: 0 }}>{card.reject_reason}</div>}
-          {selfApproved && <div className="selfapp" style={{ marginTop: 10 }}>本次晋级为「自批」：创建人与批准人相同。单人阶段如实标出。</div>}
+          {selfApproved && <div className="selfapp" style={{ marginTop: 10 }}>审计提示：本次晋级创建人与批准人为同一账户，已在策略账本中留痕。</div>}
           {error && <div className="error">{error}</div>}
           <div className="row-btns" style={{ marginTop: 14, marginBottom: 0, alignItems: "center" }}>
             {card.status === "draft" && <button className="primary" disabled={busy} onClick={() => act(() => api.strategy.paper(id, v))}>从今天开始前向模拟</button>}

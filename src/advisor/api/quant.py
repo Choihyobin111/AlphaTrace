@@ -9,8 +9,15 @@ from advisor.rsi.ledger import LedgerError
 router = APIRouter(prefix="/api/quant")
 
 
+class AblationIn(BaseModel):
+    factor_set: str = Field(default="alpha158")
+    model_type: str = Field(default="lightgbm")
+
+
 class EvolveIn(BaseModel):
     rounds: int = Field(default=1, ge=1, le=5)
+    factor_set: str = Field(default="alpha158")
+    model_type: str = Field(default="lightgbm")
 
 
 class ApproveIn(BaseModel):
@@ -37,8 +44,14 @@ def export_signals(svc: Svc):
 
 
 @router.post("/ablation")
-def start_ablation(svc: Svc, jobs: Jobs):
-    return jobs.start(svc, "quant_ablation", lambda log: svc.quant.run_ablation(log=log), key="quant:ablation")
+def start_ablation(svc: Svc, jobs: Jobs, body: AblationIn | None = None):
+    cfg = body or AblationIn()
+    return jobs.start(
+        svc,
+        "quant_ablation",
+        lambda log: svc.quant.run_ablation(log=log, factor_set=cfg.factor_set, model_type=cfg.model_type),
+        key="quant:ablation",
+    )
 
 
 @router.get("/ablation/{run_id}")
@@ -54,8 +67,8 @@ def start_evolve(body: EvolveIn, svc: Svc, jobs: Jobs):
     def _run(log):
         last = None
         for i in range(body.rounds):
-            log(f"=== S4 AutoResearch 第 {i + 1}/{body.rounds} 轮 ===")
-            last = svc.quant.evolve_step(OWNER, log=log)
+            log(f"=== AutoResearch 因子自进化 第 {i + 1}/{body.rounds} 轮 ({body.factor_set} + {body.model_type}) ===")
+            last = svc.quant.evolve_step(OWNER, log=log, factor_set=body.factor_set, model_type=body.model_type)
         return last
 
     return jobs.start(svc, "quant_evolve", _run, key="quant:evolve")

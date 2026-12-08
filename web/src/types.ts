@@ -213,7 +213,7 @@ export interface StrategyOverview {
   gates_cfg: Record<string, number>; events: StrategyEvent[];
 }
 
-// ---------- Qlib 融合量化实验室（切入点 2 + 切入点 4） ----------
+// ---------- Qlib 量化验证实验室（风控消融 + AutoResearch 因子自进化） ----------
 export interface FactorItem {
   id: string; name: string; expression: string; thesis: string; weight: number; rev: number;
 }

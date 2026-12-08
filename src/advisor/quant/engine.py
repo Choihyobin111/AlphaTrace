@@ -509,6 +509,8 @@ class QlibSubprocessBackend:
         strategy_name: str = "AlphaTraceVetoStrategy",
         topk: int = 30,
         n_drop: int = 3,
+        factor_set: str = "alpha158",
+        model_type: str = "lightgbm",
     ) -> BacktestReport:
         splits = splits or DEFAULT_SPLITS
         with tempfile.TemporaryDirectory(prefix="alphatrace_qlib_") as tmp:
@@ -522,6 +524,8 @@ class QlibSubprocessBackend:
                 "topk": topk,
                 "n_drop": n_drop,
                 "signal_ema_span": 5,
+                "factor_set": factor_set,
+                "model_type": model_type,
                 "train_window": DEFAULT_SPLITS[0].model_dump(mode="json"),
                 "factors": [f.model_dump(mode="json") for f in factors],
                 "splits": [sp.model_dump(mode="json") for sp in splits],

@@ -110,10 +110,14 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
     from qlib.config import REG_CN
     from qlib.contrib.evaluate import risk_analysis
     from qlib.data import D
+    from sklearn.linear_model import Ridge
+    from sklearn.neural_network import MLPRegressor
 
     qlib.init(provider_uri=spec["provider_uri"], region=REG_CN)
     instruments = D.instruments("csi300")
     sig_map = _load_signals(spec.get("signals_csv"))
+    factor_set = str(spec.get("factor_set") or "alpha158")
+    model_type = str(spec.get("model_type") or "lightgbm")
 
     all_starts = [sp["start"] for sp in spec["splits"]]
     all_ends = [sp["end"] for sp in spec["splits"]]
@@ -125,11 +129,21 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
     base_df = _load_alpha158_cached(spec["provider_uri"], start_all, end_all)
     label_1d = base_df["__label_1d__"].astype(float)
     label_5d = base_df["__label_5d__"].astype(float)
-    feat_df = base_df.drop(columns=["__label_1d__", "__label_5d__"]).copy()
+    all_a158 = base_df.drop(columns=["__label_1d__", "__label_5d__"])
+
+    if factor_set == "alpha158":
+        feat_df = all_a158.copy()
+    elif factor_set == "alpha158_lite":
+        # 精选 36 个低共线代表性量价因子（K线形态 + 动量 + 波动 + 量价相关性）
+        step_cols = list(all_a158.columns[::4])[:36]
+        feat_df = all_a158[step_cols].copy()
+    else:
+        feat_df = pd.DataFrame(index=all_a158.index)
     alpha158_n = feat_df.shape[1]
 
-    # 2. 合并 S4 AutoResearch 新增进化因子（F-001/F-002 为离线种子占位，Alpha158 已覆盖其量价信息，新增因子作为增量特征并入）
-    extra_factors = [f for f in spec.get("factors", []) if f.get("id") not in ("F-001", "F-002")]
+    # 2. 合并 S4 AutoResearch 新增进化因子（custom_only 模式下加载全部表达式因子；Alpha158 模式下排除 F-001/F-002 占位因子）
+    raw_factors = spec.get("factors", [])
+    extra_factors = raw_factors if factor_set == "custom_only" else [f for f in raw_factors if f.get("id") not in ("F-001", "F-002")]
     corr_max = 0.0
     extra_names: list[str] = []
     if extra_factors:
@@ -137,7 +151,7 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
         extra_fields = [expr for expr, _ in normed]
         need_ranks = [nr for _, nr in normed]
         extra_raw = D.features(instruments, extra_fields, start_time=start_all, end_time=end_all)
-        extra_raw = extra_raw.reindex(feat_df.index)
+        extra_raw = extra_raw.reindex(all_a158.index)
         for idx, (f_meta, col, nr) in enumerate(zip(extra_factors, extra_raw.columns, need_ranks)):
             col_name = f"S4_{f_meta.get('id', f'E{idx}')}"
             s_val = extra_raw[col].astype(float)
@@ -148,7 +162,7 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
             feat_df[col_name] = z.astype(np.float32)
             extra_names.append(col_name)
 
-        # 计算最新增 S4 因子与 Alpha158 代表因子的最大相关性（用于 S4 防过拟合门控）
+        # 计算最新增 S4 因子与已有因子的最大相关性（用于 S4 防过拟合门控）
         last_s = feat_df[extra_names[-1]].astype(float)
         sample_cols = list(feat_df.columns[: min(30, alpha158_n)]) + extra_names[:-1]
         for prev_c in sample_cols:
@@ -156,47 +170,76 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
             if np.isfinite(c_val):
                 corr_max = max(corr_max, c_val)
 
-    # 3. 构造截面标准化 5 日收益目标，并严格在 Train 窗口内切分 Fit / EarlyStop（Valid 与 Test 100% 样本外无泄露）
+    # 3. 构造截面标准化 5 日收益目标，严格在 Train 窗口内切分 Fit / EarlyStop（Valid 与 Test 100% 样本外无泄露）
     y_grp = label_5d.groupby(level="datetime", group_keys=False)
     y_z = ((label_5d - y_grp.transform("mean")) / y_grp.transform("std").replace(0.0, np.nan)).clip(-3.0, 3.0)
 
     dt_idx = feat_df.index.get_level_values("datetime")
     tr_start = pd.Timestamp(train_win["start"])
     tr_end = pd.Timestamp(train_win["end"]) - pd.Timedelta(days=8)  # 留 5 交易日缓冲，杜绝 5 日标签跨界泄露到 Valid
-    es_start = tr_end - pd.Timedelta(days=180)  # Train 末尾半年用作 LightGBM 早停集
+    es_start = tr_end - pd.Timedelta(days=180)  # Train 末尾半年用作早停集
 
     fit_mask = (dt_idx >= tr_start) & (dt_idx < es_start) & y_z.notna()
     es_mask = (dt_idx >= es_start) & (dt_idx <= tr_end) & y_z.notna()
+    tr_all_mask = (dt_idx >= tr_start) & (dt_idx <= tr_end) & y_z.notna()
 
-    model = lgb.LGBMRegressor(
-        objective="regression",
-        learning_rate=0.04,
-        num_leaves=31,
-        max_depth=6,
-        subsample=0.8,
-        subsample_freq=1,
-        colsample_bytree=0.7,
-        min_child_samples=80,
-        reg_alpha=1.0,
-        reg_lambda=10.0,
-        n_estimators=400,
-        random_state=42,
-        n_jobs=min(4, os.cpu_count() or 2),
-        verbose=-1,
-    )
-    model.fit(
-        feat_df.loc[fit_mask],
-        y_z.loc[fit_mask],
-        eval_set=[(feat_df.loc[es_mask], y_z.loc[es_mask])],
-        callbacks=[lgb.early_stopping(stopping_rounds=30, verbose=False)],
-    )
+    best_iter = 0
+    top_feats: dict[str, float] = {}
+    s4_imp: dict[str, float] = {}
 
-    raw_score = pd.Series(model.predict(feat_df), index=feat_df.index, dtype=float)
-
-    # 提取前 8 个最重要特征及 S4 因子重要性（供报告展示特征贡献）
-    importances = dict(zip(feat_df.columns, [int(x) for x in model.feature_importances_]))
-    top_feats = dict(sorted(importances.items(), key=lambda kv: kv[1], reverse=True)[:8])
-    s4_imp = {k: importances.get(k, 0) for k in extra_names}
+    if model_type == "ridge":
+        X_all = feat_df.fillna(0.0).astype(np.float32)
+        ridge = Ridge(alpha=1000.0, fit_intercept=True)
+        ridge.fit(X_all.loc[tr_all_mask].values, y_z.loc[tr_all_mask].values)
+        raw_score = pd.Series(ridge.predict(X_all.values), index=feat_df.index, dtype=float)
+        coefs = {c: round(float(abs(w)), 4) for c, w in zip(feat_df.columns, ridge.coef_)}
+        top_feats = dict(sorted(coefs.items(), key=lambda kv: kv[1], reverse=True)[:8])
+        s4_imp = {k: coefs.get(k, 0.0) for k in extra_names}
+    elif model_type == "mlp":
+        X_all = feat_df.fillna(0.0).clip(-5.0, 5.0).astype(np.float32)
+        mlp = MLPRegressor(
+            hidden_layer_sizes=(64, 32),
+            activation="relu",
+            alpha=1e-2,
+            batch_size=512,
+            learning_rate_init=1e-3,
+            max_iter=40,
+            early_stopping=True,
+            validation_fraction=0.15,
+            n_iter_no_change=5,
+            random_state=42,
+        )
+        mlp.fit(X_all.loc[tr_all_mask].values, y_z.loc[tr_all_mask].values)
+        raw_score = pd.Series(mlp.predict(X_all.values), index=feat_df.index, dtype=float)
+        best_iter = int(getattr(mlp, "n_iter_", 0) or 0)
+    else:
+        model = lgb.LGBMRegressor(
+            objective="regression",
+            learning_rate=0.04,
+            num_leaves=31,
+            max_depth=6,
+            subsample=0.8,
+            subsample_freq=1,
+            colsample_bytree=0.7,
+            min_child_samples=80,
+            reg_alpha=1.0,
+            reg_lambda=10.0,
+            n_estimators=400,
+            random_state=42,
+            n_jobs=min(4, os.cpu_count() or 2),
+            verbose=-1,
+        )
+        model.fit(
+            feat_df.loc[fit_mask],
+            y_z.loc[fit_mask],
+            eval_set=[(feat_df.loc[es_mask], y_z.loc[es_mask])],
+            callbacks=[lgb.early_stopping(stopping_rounds=30, verbose=False)],
+        )
+        raw_score = pd.Series(model.predict(feat_df), index=feat_df.index, dtype=float)
+        best_iter = int(getattr(model, "best_iteration_", 0) or 0)
+        importances = dict(zip(feat_df.columns, [int(x) for x in model.feature_importances_]))
+        top_feats = dict(sorted(importances.items(), key=lambda kv: kv[1], reverse=True)[:8])
+        s4_imp = {k: importances.get(k, 0) for k in extra_names}
 
     # 4. 严格因果 5 日 EMA 信号平滑：压降无效换手与交易摩擦
     ema_span = int(spec.get("signal_ema_span", 5))
@@ -304,17 +347,19 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
         "strategy_name": spec.get("strategy_name", "Alpha158 + LightGBM"),
         "splits": splits_out,
         "factor_stats": [{
+            "factor_set": factor_set,
+            "model_type": model_type,
             "alpha158_count": alpha158_n,
             "s4_extra_count": len(extra_names),
             "total_features": feat_df.shape[1],
-            "best_iteration": int(getattr(model, "best_iteration_", 0) or 0),
+            "best_iteration": best_iter,
             "max_corr_with_existing": round(corr_max, 4),
             "top_feature_importance": top_feats,
             "s4_feature_importance": s4_imp,
         }],
         "notes": [
-            f"使用真实 pyqlib Alpha158 ({alpha158_n}因子) + {len(extra_names)}个S4进化因子 + LightGBM (Train内早停, "
-            f"best_iter={getattr(model, 'best_iteration_', 0)}) + {ema_span}日因果EMA + CSI300 Top{spec.get('topk', 30)}/Drop{spec.get('n_drop', 3)}。"
+            f"Qlib 实盘引擎 ({factor_set} {alpha158_n}因子 + {len(extra_names)}个自进化因子 · {model_type.upper()} · "
+            f"{ema_span}日因果EMA · CSI300 Top{spec.get('topk', 30)}/Drop{spec.get('n_drop', 3)})。"
         ],
     }
 

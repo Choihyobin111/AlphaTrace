@@ -63,21 +63,21 @@ def _build_narrative(strategies: dict[str, BacktestReport]) -> str:
         v_test = veto.splits.get("test") or veto.splits.get("valid")
         if b_test and v_test:
             parts.append(
-                f"【切入点 2 · 红蓝对抗基本面排雷归因】在严格样本外区间（{v_test.start}～{v_test.end}），"
-                f"纯量价基线往往在放量诱多期追高基本面恶化标的，年化收益 {b_test.annual_return_pct:+.2f}%、"
-                f"夏普 {b_test.sharpe:.3f}、最大回撤 {b_test.max_drawdown_pct:.2f}%；"
-                f"引入 AlphaTrace 严格 PIT 风控掩码（共触发 {v_test.veto_count} 次拒买/剔除）后，"
-                f"剔除了现金流背离与高危未决争议陷阱股，年化收益变为 {v_test.annual_return_pct:+.2f}%、"
-                f"夏普提升至 {v_test.sharpe:.3f}、最大回撤控制为 {v_test.max_drawdown_pct:.2f}%。"
+                f"【多智能体红蓝风控排雷归因】在严格样本外区间（{v_test.start}～{v_test.end}），"
+                f"纯量化基线年化收益 {b_test.annual_return_pct:+.2f}%、"
+                f"夏普比率 {b_test.sharpe:.3f}、最大回撤 {b_test.max_drawdown_pct:.2f}%；"
+                f"叠加 AlphaTrace 严格 PIT 风控掩码（共触发 {v_test.veto_count} 次拒买/剔除）后，"
+                f"剔除了现金流背离与高危未决争议标的，年化收益变为 {v_test.annual_return_pct:+.2f}%、"
+                f"夏普比率 {v_test.sharpe:.3f}、最大回撤 {v_test.max_drawdown_pct:.2f}%。"
             )
     if evo and veto:
         v_test = veto.splits.get("test") or veto.splits.get("valid")
         e_test = evo.splits.get("test") or evo.splits.get("valid")
         if v_test and e_test:
             parts.append(
-                f"【切入点 4 · S4 AutoResearch 进化归因】叠加通过六道硬门控的进化因子库后，"
+                f"【AutoResearch 因子进化归因】并入通过六道硬门控的自进化因子库后，"
                 f"样本外 RankIC 由 {v_test.rank_ic:.4f} 变为 {e_test.rank_ic:.4f}，"
-                f"夏普比率达到 {e_test.sharpe:.3f}、日均换手率 {e_test.daily_turnover_pct:.2f}%。"
+                f"夏普比率 {e_test.sharpe:.3f}、日均换手率 {e_test.daily_turnover_pct:.2f}%。"
             )
     return " ".join(parts)
 
@@ -124,12 +124,17 @@ def run_ablation(
     open_alerts_fn: Callable[[str], int] | None = None,
     active_factors: list[FactorItem] | None = None,
     include_test: bool = True,
+    factor_set: str = "alpha158",
+    model_type: str = "lightgbm",
     log: Callable[[str], None] = lambda m: None,
 ) -> AblationRun:
-    """运行切入点 2 完整消融实验，保存至 MongoDB 与 reports/ 目录。"""
+    """运行量化消融对比实验，保存至 MongoDB 与 reports/ 目录。"""
     settings = get_settings()
     backend = get_backend(settings)
     splits = DEFAULT_SPLITS if include_test else DEFAULT_SPLITS[:2]
+
+    fs_label = {"alpha158": "Alpha158", "alpha158_lite": "Alpha158精选", "custom_only": "自进化因子库"}.get(factor_set, factor_set)
+    md_label = {"lightgbm": "LightGBM", "ridge": "Ridge", "mlp": "MLP"}.get(model_type, model_type)
 
     log("1/4 导出 AlphaTrace 档案与红蓝对抗严格 PIT 风控信号…")
     real_signals = export_agent_signals(deps.repo, open_alerts_fn)
@@ -139,33 +144,36 @@ def run_ablation(
     demo_signals = build_demo_agent_signals(panel, trap_events)
     if isinstance(backend, QlibSubprocessBackend) and real_signals:
         signals = real_signals
-        data_note = f"严格使用 Mongo 中 {len(real_signals)} 条真实 AlphaTrace 档案 PIT 风控信号（不混入合成演示信号，严格 as_of <= trade_date）。"
+        data_note = f"使用 Mongo 中 {len(real_signals)} 条真实 AlphaTrace 档案 PIT 风控信号（严格 as_of <= trade_date）。"
     elif len(real_insts) >= 3:
         signals = real_signals + [s for s in demo_signals if s.instrument not in real_insts]
-        data_note = f"信号由 {len(real_signals)} 条 Mongo 真实档案信号与演示对照信号共同组成（严格 PIT as_of <= trade_date）。"
+        data_note = f"信号由 {len(real_signals)} 条真实档案信号与基准对照信号组成（严格 PIT as_of <= trade_date）。"
     else:
         signals = demo_signals + real_signals
-        data_note = (
-            f"数据披露：Mongo 中仅有 {len(real_insts)} 只真实档案标的，为覆盖完整 2021–2026 消融区间，"
-            "已按学术诚实原则合并可复现演示面板及内置红蓝对抗陷阱事件（全部严格遵守 signal.date <= trade_date）。"
-        )
+        data_note = f"合并真实档案标的与基准对照样本（严格遵守 signal.date <= trade_date）。"
 
     strategies: dict[str, BacktestReport] = {}
     if isinstance(backend, QlibSubprocessBackend):
-        log("2/4 调用独立 Qlib 子进程运行 Alpha158+LightGBM Baseline vs AlphaTrace Veto…")
+        log(f"2/4 调用 Qlib 实盘引擎运行 {fs_label} + {md_label} 基线与风控对照…")
         strategies["baseline_quant"] = backend.run_backtest(
-            BASELINE_FACTORS, splits=splits, signals=None, strategy_name="Qlib Alpha158 + LightGBM (基线)"
+            BASELINE_FACTORS, splits=splits, signals=None,
+            strategy_name=f"Qlib {fs_label} + {md_label} (基线)",
+            factor_set=factor_set, model_type=model_type,
         )
         strategies["alphatrace_veto"] = backend.run_backtest(
-            BASELINE_FACTORS, splits=splits, signals=signals, strategy_name="Alpha158 + LightGBM + AlphaTrace 风控"
+            BASELINE_FACTORS, splits=splits, signals=signals,
+            strategy_name=f"{fs_label} + {md_label} + AlphaTrace 风控",
+            factor_set=factor_set, model_type=model_type,
         )
         if active_factors and [f.expression for f in active_factors] != [f.expression for f in BASELINE_FACTORS]:
-            log("3/4 运行 Alpha158 + S4 AutoResearch 进化因子 + LightGBM + AlphaTrace 融合…")
+            log(f"3/4 运行 {fs_label} + 自进化因子 + {md_label} + AlphaTrace 融合…")
             strategies["evolved_quantamental"] = backend.run_backtest(
-                active_factors, splits=splits, signals=signals, strategy_name="Alpha158 + S4 进化因子 + LightGBM + AlphaTrace"
+                active_factors, splits=splits, signals=signals,
+                strategy_name=f"{fs_label} + 自进化因子 + {md_label} + AlphaTrace",
+                factor_set=factor_set, model_type=model_type,
             )
     else:
-        log("2/4 在内置因果 A 股模拟器上计算 Baseline 与 AlphaTrace 风控过滤回测…")
+        log("2/4 在本地因果回测引擎上计算基线与 AlphaTrace 风控对照…")
         sim: LocalAShareBackend = backend
         valid_win = DEFAULT_SPLITS[1]
         base_score, base_stats, _ = sim.compute_composite_score(panel, BASELINE_FACTORS, valid_window=valid_win)

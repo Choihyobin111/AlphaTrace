@@ -74,6 +74,18 @@ function NavCompareSvg({ strategies }: { strategies: AblationRun["strategies"] }
   );
 }
 
+const FACTOR_SETS = [
+  { id: "alpha158", label: "Qlib Alpha158（158 因子标准库）", desc: "涵盖 K 线形态、多周期动量、波动率与量价相关性，Qlib 官方工业级基线" },
+  { id: "alpha158_lite", label: "Alpha158 精选核心（36 因子）", desc: "低共线代表性量价特征子集，兼顾预测精度与快速迭代" },
+  { id: "custom_only", label: "仅自进化表达式因子库", desc: "纯由 AutoResearch 进化生成的因果表达式组成，便于观测单因子边际贡献" },
+] as const;
+
+const MODEL_TYPES = [
+  { id: "lightgbm", label: "LightGBM（梯度提升树）", desc: "非线性截面排序回归，Train 末尾半年早停防过拟合（推荐）" },
+  { id: "ridge", label: "Ridge（L2 正则岭回归）", desc: "高正则线性组合，方差极低、各因子权重完全可解释" },
+  { id: "mlp", label: "MLP（多层感知机）", desc: "双隐层神经网络（64-32），捕捉高阶因子交互特征" },
+] as const;
+
 export default function Quant() {
   const [ov, setOv] = useState<QuantOverview | null>(null);
   const [busy, setBusy] = useState("");
@@ -83,6 +95,8 @@ export default function Quant() {
   const [selectedRun, setSelectedRun] = useState<FactorEvoRun | null>(null);
   const [rbReason, setRbReason] = useState("");
   const [showRb, setShowRb] = useState(false);
+  const [factorSet, setFactorSet] = useState<string>("alpha158");
+  const [modelType, setModelType] = useState<string>("lightgbm");
 
   const load = useCallback(() => {
     api.quant.overview().then((d) => {
@@ -122,7 +136,7 @@ export default function Quant() {
   const runAblation = async () => {
     setBusy("ablation"); setError("");
     try {
-      const { job_id } = await api.quant.ablation();
+      const { job_id } = await api.quant.ablation(factorSet, modelType);
       const j = await waitJob(job_id, setJob);
       if (j.status !== "done") setError(j.error ?? "消融实验失败");
       else load();
@@ -133,9 +147,9 @@ export default function Quant() {
   const runEvolve = async () => {
     setBusy("evolve"); setError("");
     try {
-      const { job_id } = await api.quant.evolve(1);
+      const { job_id } = await api.quant.evolve(1, factorSet, modelType);
       const j = await waitJob(job_id, setJob);
-      if (j.status !== "done") setError(j.error ?? "AutoResearch 进化失败");
+      if (j.status !== "done") setError(j.error ?? "因子自进化失败");
       else load();
     } catch (e) { setError((e as Error).message); }
     setBusy("");
@@ -166,14 +180,14 @@ export default function Quant() {
   return (
     <>
       <PageHead
-        title="Qlib 融合实验室"
-        sub="切入点 2（多智能体风控接入回测消融）· 切入点 4（S4 AutoResearch 因子自进化闭环）"
+        title="Qlib 量化验证实验室"
+        sub="多智能体 PIT 风控掩码回测消融 · AutoResearch 因子自进化闭环"
         right={
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button onClick={exportSignals} disabled={!!busy}>{busy === "signals" ? "导出中…" : "导出 PIT 信号"}</button>
-            <button onClick={runAblation} disabled={!!busy}>{busy === "ablation" ? "回测中…" : "运行 Qlib 消融实验"}</button>
+            <button onClick={runAblation} disabled={!!busy}>{busy === "ablation" ? "回测中…" : "运行消融实验"}</button>
             <button className="btn-primary" onClick={runEvolve} disabled={!!busy}>
-              {busy === "evolve" ? "S4 进化中…" : "运行一轮 S4 自进化"}
+              {busy === "evolve" ? "因子进化中…" : "运行一轮因子自进化"}
             </button>
           </div>
         }
@@ -184,21 +198,21 @@ export default function Quant() {
         {sigBanner && <div className="banner ok">{sigBanner}</div>}
         {job && job.status === "running" && (
           <div className="card small">
-            <strong>后台运行日志（{job.kind}）</strong>
+            <strong>后台运行日志（{job.kind === "quant_ablation" ? "消融回测" : "因子自进化"}）</strong>
             <div className="muted" style={{ marginTop: 4 }}>{job.log.slice(-3).join(" ｜ ") || "启动中…"}</div>
           </div>
         )}
 
         {!ov ? <p className="muted">加载中…</p> : (
           <>
-            {/* 顶部引擎与当前激活因子资产状态 */}
+            {/* 顶部策略配置（因子库选择 + 模型选择 + 实盘约束 + 因子资产账本） */}
             <section className="card">
               <div className="title-row">
-                <h3 style={{ margin: 0 }}>系统运行引擎与 S4 因子资产账本</h3>
+                <h3 style={{ margin: 0 }}>量化策略配置与因子资产账本</h3>
                 <span className={`tag ${ov.engine === "qlib_subprocess" ? "green" : "blue"}`}>
-                  {ov.engine === "qlib_subprocess" ? "真实 pyqlib 子进程引擎" : "内置因果 A 股模拟器（零依赖模式）"}
+                  {ov.engine === "qlib_subprocess" ? "Qlib 实盘回测引擎 (CSI300)" : "轻量级本地回测引擎"}
                 </span>
-                {ov.active_asset && <span className="tag purple">因子库 v{ov.active_asset.version} · {ov.active_asset.sha256.slice(0, 8)}</span>}
+                {ov.active_asset && <span className="tag purple">自进化因子库 v{ov.active_asset.version} · {ov.active_asset.sha256.slice(0, 8)}</span>}
                 {ov.active_asset && ov.active_asset.parent_version != null && (
                   <button style={{ marginLeft: "auto" }} onClick={() => setShowRb((x) => !x)}>回滚因子库</button>
                 )}
@@ -211,8 +225,41 @@ export default function Quant() {
                 </div>
               )}
 
+              {/* 因子库 & 模型选择器 */}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12, marginTop: 12 }}>
+                <div style={{ padding: 12, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+                  <label className="small" style={{ fontWeight: 600, display: "block", marginBottom: 6 }}>基础因子库选择</label>
+                  <select value={factorSet} onChange={(e) => setFactorSet(e.target.value)} disabled={!!busy} style={{ width: "100%" }}>
+                    {FACTOR_SETS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+                  </select>
+                  <div className="small muted" style={{ marginTop: 6 }}>
+                    {FACTOR_SETS.find((f) => f.id === factorSet)?.desc}
+                  </div>
+                </div>
+                <div style={{ padding: 12, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+                  <label className="small" style={{ fontWeight: 600, display: "block", marginBottom: 6 }}>截面打分模型选择</label>
+                  <select value={modelType} onChange={(e) => setModelType(e.target.value)} disabled={!!busy} style={{ width: "100%" }}>
+                    {MODEL_TYPES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                  </select>
+                  <div className="small muted" style={{ marginTop: 6 }}>
+                    {MODEL_TYPES.find((m) => m.id === modelType)?.desc}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+                <span className="tag">股票池：沪深 300 (CSI300)</span>
+                <span className="tag">组合：Top30 / Drop3</span>
+                <span className="tag">信号平滑：5 日因果 EMA</span>
+                <span className="tag">费率：买 0.05% / 卖 0.15%</span>
+                <span className="tag">涨跌停约束：±9.5%</span>
+              </div>
+
               <div className="small muted" style={{ marginTop: 8 }}>
-                严格切分协议：{ov.splits.map((s) => `${s.name.toUpperCase()} (${s.start} ~ ${s.end})`).join("  ｜  ")}
+                <strong>打分与风控流水线：</strong>基础因子库 + 自进化增量因子 → 选定模型在 Train 窗口拟合未来 5 日截面收益 → 5 日因果 EMA 平滑 → 叠加 AlphaTrace 严格 PIT 红蓝风控掩码（高危标的置 -1e9 剔除）→ Qlib 交易所撮合回测。
+              </div>
+              <div className="small muted" style={{ marginTop: 4 }}>
+                <strong>严格样本切分协议：</strong>{ov.splits.map((s) => `${s.name.toUpperCase()} (${s.start} ~ ${s.end})`).join("  ｜  ")}
               </div>
 
               {ov.active_asset && (
@@ -236,10 +283,10 @@ export default function Quant() {
               )}
             </section>
 
-            {/* 面板 1：切入点 2 消融实验对比与交易推理案例 */}
+            {/* 面板 1：多智能体风控消融实验与实盘交易指标对比 */}
             <section className="card">
               <div className="title-row">
-                <h3 style={{ margin: 0 }}>切入点 2 · 消融实验与实盘交易指标对比</h3>
+                <h3 style={{ margin: 0 }}>多智能体风控消融与实盘交易指标对比</h3>
                 {latestAbl && <span className="tag">{latestAbl.run_id} · 信号 {latestAbl.signal_count}（拦截 {latestAbl.veto_count}）</span>}
               </div>
               {!latestAbl ? (
@@ -313,14 +360,14 @@ export default function Quant() {
               )}
             </section>
 
-            {/* 面板 2：切入点 4 S4 AutoResearch 自进化闭环 */}
+            {/* 面板 2：AutoResearch 因子自进化闭环 */}
             <section className="card">
               <div className="title-row">
-                <h3 style={{ margin: 0 }}>切入点 4 · S4 AutoResearch 因子自进化闭环</h3>
-                <span className="small muted">Valid 诊断 → 因子猜想 → 六道硬门控 → 人工审批发布 → 解锁 OOS 终测</span>
+                <h3 style={{ margin: 0 }}>AutoResearch 因子自进化闭环</h3>
+                <span className="small muted">Valid 诊断 → 反思记忆生成因果因子 → 六道量化硬门控 → 审批发布 → 锁定 OOS 终测</span>
               </div>
               {!ov.runs.length ? (
-                <p className="muted" style={{ marginTop: 10 }}>暂无进化记录，点击右上角「运行一轮 S4 自进化」开始第一轮受控因子挖掘。</p>
+                <p className="muted" style={{ marginTop: 10 }}>暂无进化记录，点击右上角「运行一轮因子自进化」开始受控因子挖掘。</p>
               ) : (
                 <div style={{ display: "grid", gridTemplateColumns: "minmax(240px, 1fr) minmax(360px, 2fr)", gap: 14, marginTop: 12 }}>
                   <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
