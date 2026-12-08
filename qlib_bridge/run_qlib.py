@@ -349,6 +349,9 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
         "factor_stats": [{
             "factor_set": factor_set,
             "model_type": model_type,
+            "topk": int(spec.get("topk", 30)),
+            "n_drop": int(spec.get("n_drop", 3)),
+            "signal_ema_span": ema_span,
             "alpha158_count": alpha158_n,
             "s4_extra_count": len(extra_names),
             "total_features": feat_df.shape[1],

@@ -447,6 +447,9 @@ class QuantLab:
         log: Callable[[str], None] = lambda m: None,
         factor_set: str = "alpha158",
         model_type: str = "lightgbm",
+        topk: int = 30,
+        n_drop: int = 3,
+        signal_ema_span: int = 5,
     ) -> AblationRun:
         self.ledger.bootstrap()
         active = self.ledger.active_asset()
@@ -457,6 +460,9 @@ class QuantLab:
             include_test=True,
             factor_set=factor_set,
             model_type=model_type,
+            topk=topk,
+            n_drop=n_drop,
+            signal_ema_span=signal_ema_span,
             log=log,
         )
 
@@ -469,6 +475,9 @@ class QuantLab:
         log: Callable[[str], None] = lambda m: None,
         factor_set: str = "alpha158",
         model_type: str = "lightgbm",
+        topk: int = 30,
+        n_drop: int = 3,
+        signal_ema_span: int = 5,
     ) -> FactorEvoRun:
         """执行一轮完整的 S4 AutoResearch：仅在 Train/Valid 上诊断、提议、回测与六道门控，绝不碰 Test。"""
         self.ledger.bootstrap()
@@ -479,9 +488,10 @@ class QuantLab:
         use_qlib = isinstance(backend, QlibSubprocessBackend)
 
         if use_qlib:
-            log(f"1/4 使用 Qlib ({factor_set} + {model_type}) 评估当前基线因子库 v{base.version} 在 Train/Valid 的表现…")
+            log(f"1/4 使用 Qlib ({factor_set} + {model_type}, Top{topk}/Drop{n_drop}/EMA{signal_ema_span}) 评估基线 v{base.version}…")
             base_rep = backend.run_backtest(
                 base.factors, splits=train_valid, strategy_name=f"v{base.version} 基线",
+                topk=topk, n_drop=n_drop, signal_ema_span=signal_ema_span,
                 factor_set=factor_set, model_type=model_type,
             )
         else:
@@ -499,6 +509,7 @@ class QuantLab:
         if use_qlib:
             cand_rep = backend.run_backtest(
                 cand_factors, splits=train_valid, strategy_name="候选因子库",
+                topk=topk, n_drop=n_drop, signal_ema_span=signal_ema_span,
                 factor_set=factor_set, model_type=model_type,
             )
             corr_max = float(

@@ -509,6 +509,7 @@ class QlibSubprocessBackend:
         strategy_name: str = "AlphaTraceVetoStrategy",
         topk: int = 30,
         n_drop: int = 3,
+        signal_ema_span: int = 5,
         factor_set: str = "alpha158",
         model_type: str = "lightgbm",
     ) -> BacktestReport:
@@ -523,7 +524,7 @@ class QlibSubprocessBackend:
                 "strategy_name": strategy_name,
                 "topk": topk,
                 "n_drop": n_drop,
-                "signal_ema_span": 5,
+                "signal_ema_span": signal_ema_span,
                 "factor_set": factor_set,
                 "model_type": model_type,
                 "train_window": DEFAULT_SPLITS[0].model_dump(mode="json"),

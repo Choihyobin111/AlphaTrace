@@ -126,6 +126,9 @@ def run_ablation(
     include_test: bool = True,
     factor_set: str = "alpha158",
     model_type: str = "lightgbm",
+    topk: int = 30,
+    n_drop: int = 3,
+    signal_ema_span: int = 5,
     log: Callable[[str], None] = lambda m: None,
 ) -> AblationRun:
     """运行量化消融对比实验，保存至 MongoDB 与 reports/ 目录。"""
@@ -154,15 +157,17 @@ def run_ablation(
 
     strategies: dict[str, BacktestReport] = {}
     if isinstance(backend, QlibSubprocessBackend):
-        log(f"2/4 调用 Qlib 实盘引擎运行 {fs_label} + {md_label} 基线与风控对照…")
+        log(f"2/4 调用 Qlib 实盘引擎运行 {fs_label} + {md_label} (Top{topk}/Drop{n_drop}/EMA{signal_ema_span}) 基线与风控对照…")
         strategies["baseline_quant"] = backend.run_backtest(
             BASELINE_FACTORS, splits=splits, signals=None,
             strategy_name=f"Qlib {fs_label} + {md_label} (基线)",
+            topk=topk, n_drop=n_drop, signal_ema_span=signal_ema_span,
             factor_set=factor_set, model_type=model_type,
         )
         strategies["alphatrace_veto"] = backend.run_backtest(
             BASELINE_FACTORS, splits=splits, signals=signals,
             strategy_name=f"{fs_label} + {md_label} + AlphaTrace 风控",
+            topk=topk, n_drop=n_drop, signal_ema_span=signal_ema_span,
             factor_set=factor_set, model_type=model_type,
         )
         if active_factors and [f.expression for f in active_factors] != [f.expression for f in BASELINE_FACTORS]:
@@ -170,6 +175,7 @@ def run_ablation(
             strategies["evolved_quantamental"] = backend.run_backtest(
                 active_factors, splits=splits, signals=signals,
                 strategy_name=f"{fs_label} + 自进化因子 + {md_label} + AlphaTrace",
+                topk=topk, n_drop=n_drop, signal_ema_span=signal_ema_span,
                 factor_set=factor_set, model_type=model_type,
             )
     else:

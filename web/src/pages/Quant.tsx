@@ -261,6 +261,63 @@ function EvoTrajectorySvg({ runs }: { runs: FactorEvoRun[] }) {
   );
 }
 
+/** 图表 5：风险-收益散点图（X轴=最大回撤% 越左越好，Y轴=年化收益% 越上越好） */
+function RiskReturnScatterSvg({ strategies, split }: { strategies: AblationRun["strategies"]; split: "train" | "valid" | "test" }) {
+  const keys = (["baseline_quant", "alphatrace_veto", "evolved_quantamental"] as const).filter((k) => strategies[k]?.splits?.[split]);
+  if (!keys.length) return null;
+
+  const pts = keys.map((k) => {
+    const m = strategies[k].splits[split];
+    return {
+      key: k,
+      label: k === "baseline_quant" ? "纯基线" : k === "alphatrace_veto" ? "+红蓝风控" : "+S4进化",
+      x: m.max_drawdown_pct,
+      y: m.annual_return_pct,
+      sharpe: m.sharpe,
+    };
+  });
+
+  const minX = Math.max(0, Math.min(...pts.map((p) => p.x)) - 4);
+  const maxX = Math.max(...pts.map((p) => p.x)) + 4;
+  const minY = Math.min(...pts.map((p) => p.y), 0) - 4;
+  const maxY = Math.max(...pts.map((p) => p.y), 5) + 4;
+  const W = 340;
+  const H = 165;
+  const xAt = (v: number) => 42 + ((v - minX) / Math.max(maxX - minX, 1)) * (W - 64);
+  const yAt = (v: number) => H - 24 - ((v - minY) / Math.max(maxY - minY, 1)) * (H - 42);
+
+  return (
+    <div style={{ marginTop: 12, padding: 12, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+      <div className="title-row" style={{ marginBottom: 4 }}>
+        <strong className="small">风险-收益帕累托分布（{split.toUpperCase()} 窗口 · 越靠左上角越优）</strong>
+        <span className="small muted">X轴：最大回撤% ｜ Y轴：年化收益%</span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", maxHeight: 175, display: "block" }}>
+        <line x1="42" y1={yAt(0)} x2={W - 18} y2={yAt(0)} stroke="rgba(148,163,184,0.3)" strokeDasharray="3,3" />
+        <line x1="42" y1="14" x2="42" y2={H - 24} stroke="rgba(148,163,184,0.35)" />
+        <line x1="42" y1={H - 24} x2={W - 18} y2={H - 24} stroke="rgba(148,163,184,0.35)" />
+        <text x="6" y="18" fontSize="9" fill="#94a3b8">{maxY.toFixed(0)}%</text>
+        <text x="6" y={H - 24} fontSize="9" fill="#94a3b8">{minY.toFixed(0)}%</text>
+        <text x="42" y={H - 8} fontSize="9" fill="#94a3b8">回撤 {minX.toFixed(0)}%</text>
+        <text x={W - 68} y={H - 8} fontSize="9" fill="#94a3b8">回撤 {maxX.toFixed(0)}%</text>
+        {pts.map((p) => {
+          const cx = xAt(p.x);
+          const cy = yAt(p.y);
+          const r = Math.min(11, Math.max(5.5, 6 + p.sharpe * 2.5));
+          return (
+            <g key={p.key}>
+              <circle cx={cx} cy={cy} r={r} fill={STRAT_COLORS[p.key] ?? "#38bdf8"} fillOpacity="0.82" stroke="#fff" strokeWidth="1" />
+              <text x={cx} y={cy - r - 4} fontSize="9.5" textAnchor="middle" fill="#e2e8f0">
+                {p.label} (SR {p.sharpe.toFixed(2)})
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
 export default function Quant() {
   const [ov, setOv] = useState<QuantOverview | null>(null);
   const [busy, setBusy] = useState("");
@@ -274,6 +331,9 @@ export default function Quant() {
   const [showRb, setShowRb] = useState(false);
   const [factorSet, setFactorSet] = useState<string>("alpha158");
   const [modelType, setModelType] = useState<string>("lightgbm");
+  const [topk, setTopk] = useState<number>(30);
+  const [nDrop, setNDrop] = useState<number>(3);
+  const [emaSpan, setEmaSpan] = useState<number>(5);
 
   const load = useCallback(() => {
     api.quant.overview().then((d) => {
@@ -315,7 +375,7 @@ export default function Quant() {
   const runAblation = async () => {
     setBusy("ablation"); setError("");
     try {
-      const { job_id } = await api.quant.ablation(factorSet, modelType);
+      const { job_id } = await api.quant.ablation({ factor_set: factorSet, model_type: modelType, topk, n_drop: nDrop, signal_ema_span: emaSpan });
       const j = await waitJob(job_id, setJob);
       if (j.status !== "done") setError(j.error ?? "消融实验失败");
       else load();
@@ -326,7 +386,7 @@ export default function Quant() {
   const runEvolve = async () => {
     setBusy("evolve"); setError("");
     try {
-      const { job_id } = await api.quant.evolve(1, factorSet, modelType);
+      const { job_id } = await api.quant.evolve(1, { factor_set: factorSet, model_type: modelType, topk, n_drop: nDrop, signal_ema_span: emaSpan });
       const j = await waitJob(job_id, setJob);
       if (j.status !== "done") setError(j.error ?? "因子自进化失败");
       else load();
@@ -410,8 +470,8 @@ export default function Quant() {
                 </div>
               )}
 
-              {/* 因子库 & 模型选择器 */}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12, marginTop: 12 }}>
+              {/* 因子库、模型与组合执行参数选择器 */}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12, marginTop: 12 }}>
                 <div style={{ padding: 12, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
                   <label className="small" style={{ fontWeight: 600, display: "block", marginBottom: 6 }}>基础因子库选择</label>
                   <select value={factorSet} onChange={(e) => setFactorSet(e.target.value)} disabled={!!busy} style={{ width: "100%" }}>
@@ -430,21 +490,55 @@ export default function Quant() {
                     {MODEL_TYPES.find((m) => m.id === modelType)?.desc}
                   </div>
                 </div>
+                <div style={{ padding: 12, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+                  <label className="small" style={{ fontWeight: 600, display: "block", marginBottom: 6 }}>组合执行与降换手参数</label>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
+                    <div>
+                      <span className="small muted">持股 TopK</span>
+                      <select value={topk} onChange={(e) => setTopk(Number(e.target.value))} disabled={!!busy} style={{ width: "100%", marginTop: 2 }}>
+                        {[10, 20, 30, 50].map((v) => <option key={v} value={v}>{v} 只</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <span className="small muted">日换出 Drop</span>
+                      <select value={nDrop} onChange={(e) => setNDrop(Number(e.target.value))} disabled={!!busy} style={{ width: "100%", marginTop: 2 }}>
+                        {[1, 2, 3, 5].map((v) => <option key={v} value={v}>{v} 只</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <span className="small muted">EMA 平滑</span>
+                      <select value={emaSpan} onChange={(e) => setEmaSpan(Number(e.target.value))} disabled={!!busy} style={{ width: "100%", marginTop: 2 }}>
+                        <option value={1}>不平滑</option>
+                        <option value={3}>3 日</option>
+                        <option value={5}>5 日</option>
+                        <option value={10}>10 日</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="small muted" style={{ marginTop: 6 }}>
+                    初始资金 ¥1,000,000 · 买入 0.05% / 卖出 0.15%（含印花税）· 最低佣金 ¥5 · 涨跌停 ±9.5%
+                  </div>
+                </div>
               </div>
 
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
-                <span className="tag">数据集：A 股沪深 300 动态成分股 (CSI300)</span>
-                <span className="tag">组合：Top30 / Drop3</span>
-                <span className="tag">信号平滑：5 日因果 EMA</span>
-                <span className="tag">费率：买 0.05% / 卖 0.15%</span>
-                <span className="tag">涨跌停约束：±9.5%</span>
+              {/* 打分规则与风控合成 4 步公式流 */}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 8, marginTop: 12 }}>
+                {[
+                  { step: "① 特征矩阵构建", eq: "X_t = [基础因子库, S4进化因子]", desc: "每日截面 Z-score 标准化并截断 [-3, +3]" },
+                  { step: "② 截面模型打分", eq: "ŷ_t = Model_Train(X_t)", desc: "仅在 Train 拟合未来 5 日标准收益（末端留 5 日防泄露）" },
+                  { step: "③ 因果平滑降噪", eq: `S_t = EMA_${emaSpan}(ŷ_t)`, desc: "单股严格因果指数平滑，有效压降换手摩擦" },
+                  { step: "④ PIT 风控与撮合", eq: "S'_t = -1e9 (若 risk_veto)", desc: `其余乘 weight_multiplier → Top${topk}/Drop${nDrop} 撮合` },
+                ].map((s) => (
+                  <div key={s.step} style={{ padding: 10, borderRadius: 8, background: "var(--panel-2)", border: "1px solid var(--border)" }}>
+                    <div className="small" style={{ fontWeight: 600 }}>{s.step}</div>
+                    <code style={{ fontSize: 11, display: "block", marginTop: 4, color: "var(--action)" }}>{s.eq}</code>
+                    <div className="small muted" style={{ marginTop: 4 }}>{s.desc}</div>
+                  </div>
+                ))}
               </div>
 
               <div className="small muted" style={{ marginTop: 8 }}>
-                <strong>打分与风控流水线：</strong>基础因子库 + 自进化增量因子 → 选定模型在 Train 窗口拟合未来 5 日截面收益 → 5 日因果 EMA 平滑 → 叠加 AlphaTrace 严格 PIT 红蓝风控掩码（高危标的置 -1e9 剔除）→ Qlib 交易所撮合回测。
-              </div>
-              <div className="small muted" style={{ marginTop: 4 }}>
-                <strong>严格样本切分协议：</strong>{ov.splits.map((s) => `${s.name.toUpperCase()} (${s.start} ~ ${s.end})`).join("  ｜  ")}
+                <strong>数据集与严格切分协议：</strong>A 股沪深 300 动态成分股（无幸存者偏差，基准 SH000300） ｜ {ov.splits.map((s) => `${s.name.toUpperCase()} (${s.start} ~ ${s.end})`).join("  ｜  ")}
               </div>
 
               {ov.active_asset && (
@@ -518,6 +612,9 @@ export default function Quant() {
                       {ablStat.total_features ? `（${ablStat.alpha158_count ?? 0}基础 + ${ablStat.s4_extra_count ?? 0}自进化）` : ""}
                     </span>
                     <span className="tag purple">模型：{String(ablStat.model_type ?? "lightgbm").toUpperCase()}</span>
+                    <span className="tag">
+                      组合参数：Top{String(ablStat.topk ?? 30)} / Drop{String(ablStat.n_drop ?? 3)} / EMA{String(ablStat.signal_ema_span ?? 5)}
+                    </span>
                     <span className="tag">PIT 信号：{latestAbl.signal_count} 条（触发拦截 {latestAbl.veto_count} 条）</span>
                   </div>
 
@@ -561,8 +658,11 @@ export default function Quant() {
                   {/* 图表 2：四联核心指标分组柱状图 */}
                   <MetricsBarGrid strategies={latestAbl.strategies} split={chartSplit} />
 
-                  {/* 图表 3：模型 Top 特征重要性 */}
-                  <FeatureImportanceCard strategies={latestAbl.strategies} />
+                  {/* 图表 5 + 图表 3 并排：风险-收益帕累托散点图 & 模型 Top 特征重要性 */}
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 12 }}>
+                    <RiskReturnScatterSvg strategies={latestAbl.strategies} split={chartSplit} />
+                    <FeatureImportanceCard strategies={latestAbl.strategies} />
+                  </div>
 
                   {/* 全窗口完整实盘指标表 */}
                   <div className="card table" style={{ marginTop: 12, padding: 0 }}>
@@ -632,6 +732,56 @@ export default function Quant() {
 
               {/* 图表 4：多轮进化轨迹 */}
               {ov.runs.length >= 2 && <EvoTrajectorySvg runs={ov.runs} />}
+
+              {/* 自进化挖出的因子与效果提升总览表 */}
+              {ov.runs.length > 0 && (
+                <div className="card table" style={{ marginTop: 12, padding: 0 }}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>轮次 / ID</th><th>状态</th><th>挖掘出的因子名称与表达式</th><th>门控</th>
+                        <th>Valid RankIC 提升</th><th>Valid 夏普提升</th><th>Valid 日换手</th><th>锁定 Test 结果</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {ov.runs.map((r) => {
+                        const bv = r.eval_splits?.base?.valid;
+                        const cv = r.eval_splits?.cand?.valid;
+                        const dIc = bv && cv ? cv.rank_ic - bv.rank_ic : null;
+                        const dSh = bv && cv ? cv.sharpe - bv.sharpe : null;
+                        const passN = r.gates.filter((g) => g.passed).length;
+                        return (
+                          <tr
+                            key={r.run_id}
+                            style={{ cursor: "pointer", background: selectedRun?.run_id === r.run_id ? "var(--tint)" : undefined }}
+                            onClick={() => setSelectedRun(r)}
+                          >
+                            <td><code>{r.run_id}</code></td>
+                            <td><RunStatus s={r.status} /></td>
+                            <td>
+                              <strong>{r.candidate_factor.id} {r.candidate_factor.name}</strong>
+                              <div><code style={{ fontSize: 11 }}>{r.candidate_factor.expression}</code></div>
+                            </td>
+                            <td><span className={`tag ${passN === r.gates.length ? "green" : "bad"}`}>{passN}/{r.gates.length}</span></td>
+                            <td className={dIc !== null && dIc >= 0 ? "up" : "down"}>
+                              {bv && cv ? `${bv.rank_ic.toFixed(4)} → ${cv.rank_ic.toFixed(4)} (${fmtSigned(dIc!, 4)})` : "-"}
+                            </td>
+                            <td className={dSh !== null && dSh >= 0 ? "up" : "down"}>
+                              {bv && cv ? `${bv.sharpe.toFixed(3)} → ${cv.sharpe.toFixed(3)} (${fmtSigned(dSh!, 3)})` : "-"}
+                            </td>
+                            <td>{cv ? `${cv.daily_turnover_pct.toFixed(2)}%` : "-"}</td>
+                            <td className="small">
+                              {r.locked_test
+                                ? `IC ${r.locked_test.cand.rank_ic.toFixed(4)} / SR ${r.locked_test.cand.sharpe.toFixed(3)}`
+                                : <span className="muted">未解锁</span>}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
               {!ov.runs.length ? (
                 <p className="muted" style={{ marginTop: 10 }}>暂无进化记录，点击右上角「运行一轮因子自进化」开始受控因子挖掘。</p>

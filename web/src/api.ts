@@ -93,11 +93,30 @@ export const api = {
   quant: {
     overview: () => req<QuantOverview>("/api/quant/overview"),
     exportSignals: () => req<{ count: number; veto_count: number; signals: Record<string, unknown>[] }>("/api/quant/signals/export", { method: "POST" }),
-    ablation: (factor_set = "alpha158", model_type = "lightgbm") =>
-      req<{ job_id: string }>("/api/quant/ablation", { method: "POST", body: JSON.stringify({ factor_set, model_type }) }),
+    ablation: (opts?: { factor_set?: string; model_type?: string; topk?: number; n_drop?: number; signal_ema_span?: number }) =>
+      req<{ job_id: string }>("/api/quant/ablation", {
+        method: "POST",
+        body: JSON.stringify({
+          factor_set: opts?.factor_set ?? "alpha158",
+          model_type: opts?.model_type ?? "lightgbm",
+          topk: opts?.topk ?? 30,
+          n_drop: opts?.n_drop ?? 3,
+          signal_ema_span: opts?.signal_ema_span ?? 5,
+        }),
+      }),
     getAblation: (id: string) => req<AblationRun>(`/api/quant/ablation/${id}`),
-    evolve: (rounds = 1, factor_set = "alpha158", model_type = "lightgbm") =>
-      req<{ job_id: string }>("/api/quant/autoresearch/step", { method: "POST", body: JSON.stringify({ rounds, factor_set, model_type }) }),
+    evolve: (rounds = 1, opts?: { factor_set?: string; model_type?: string; topk?: number; n_drop?: number; signal_ema_span?: number }) =>
+      req<{ job_id: string }>("/api/quant/autoresearch/step", {
+        method: "POST",
+        body: JSON.stringify({
+          rounds,
+          factor_set: opts?.factor_set ?? "alpha158",
+          model_type: opts?.model_type ?? "lightgbm",
+          topk: opts?.topk ?? 30,
+          n_drop: opts?.n_drop ?? 3,
+          signal_ema_span: opts?.signal_ema_span ?? 5,
+        }),
+      }),
     approve: (id: string, note: string) => req<FactorEvoRun>(`/api/quant/autoresearch/${id}/approve`, { method: "POST", body: JSON.stringify({ note }) }),
     reject: (id: string, reason: string) => req<FactorEvoRun>(`/api/quant/autoresearch/${id}/reject`, { method: "POST", body: JSON.stringify({ reason }) }),
     release: (id: string) => req<FactorEvoRun>(`/api/quant/autoresearch/${id}/release`, { method: "POST" }),

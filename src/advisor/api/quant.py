@@ -12,12 +12,18 @@ router = APIRouter(prefix="/api/quant")
 class AblationIn(BaseModel):
     factor_set: str = Field(default="alpha158")
     model_type: str = Field(default="lightgbm")
+    topk: int = Field(default=30, ge=5, le=100)
+    n_drop: int = Field(default=3, ge=1, le=20)
+    signal_ema_span: int = Field(default=5, ge=1, le=30)
 
 
 class EvolveIn(BaseModel):
     rounds: int = Field(default=1, ge=1, le=5)
     factor_set: str = Field(default="alpha158")
     model_type: str = Field(default="lightgbm")
+    topk: int = Field(default=30, ge=5, le=100)
+    n_drop: int = Field(default=3, ge=1, le=20)
+    signal_ema_span: int = Field(default=5, ge=1, le=30)
 
 
 class ApproveIn(BaseModel):
@@ -49,7 +55,14 @@ def start_ablation(svc: Svc, jobs: Jobs, body: AblationIn | None = None):
     return jobs.start(
         svc,
         "quant_ablation",
-        lambda log: svc.quant.run_ablation(log=log, factor_set=cfg.factor_set, model_type=cfg.model_type),
+        lambda log: svc.quant.run_ablation(
+            log=log,
+            factor_set=cfg.factor_set,
+            model_type=cfg.model_type,
+            topk=cfg.topk,
+            n_drop=cfg.n_drop,
+            signal_ema_span=cfg.signal_ema_span,
+        ),
         key="quant:ablation",
     )
 
@@ -68,7 +81,15 @@ def start_evolve(body: EvolveIn, svc: Svc, jobs: Jobs):
         last = None
         for i in range(body.rounds):
             log(f"=== AutoResearch 因子自进化 第 {i + 1}/{body.rounds} 轮 ({body.factor_set} + {body.model_type}) ===")
-            last = svc.quant.evolve_step(OWNER, log=log, factor_set=body.factor_set, model_type=body.model_type)
+            last = svc.quant.evolve_step(
+                OWNER,
+                log=log,
+                factor_set=body.factor_set,
+                model_type=body.model_type,
+                topk=body.topk,
+                n_drop=body.n_drop,
+                signal_ema_span=body.signal_ema_span,
+            )
         return last
 
     return jobs.start(svc, "quant_evolve", _run, key="quant:evolve")
