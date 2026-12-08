@@ -14,5 +14,6 @@ web/dist
 web/tsconfig.tsbuildinfo
 reports/*
 !reports/.gitkeep
+qlib_data/
 backup_*.gz
 期末项目评分说明_副本.pdf

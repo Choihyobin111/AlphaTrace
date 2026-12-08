@@ -45,8 +45,12 @@ fi
 export PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
 export NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
 
-echo "==> [3/5] 准备目录权限"
-mkdir -p reports
+echo "==> [3/5] 准备目录权限与 Qlib 数据目录"
+mkdir -p reports qlib_data/cn_data
+if [ ! -f qlib_data/cn_data/calendars/day.txt ]; then
+  echo "提示：未检测到 qlib_data/cn_data/calendars/day.txt，容器将先以零依赖模拟器启动；"
+  echo "      下载 A 股数据包解压到 ~/alphatrace/qlib_data/cn_data 后将自动切换为真实 pyqlib Alpha158+LightGBM 引擎。"
+fi
 
 echo "==> [4/5] 构建并启动 AlphaTrace 生产容器（MongoDB + App）"
 if [ -n "${DOMAIN:-}" ]; then

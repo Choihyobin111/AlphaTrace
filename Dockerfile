@@ -40,6 +40,14 @@ COPY qlib_bridge ./qlib_bridge
 COPY --from=web /web/dist ./web/dist
 RUN mkdir -p /app/reports
 
+# 可选：构建隔离的 Qlib 虚拟环境（生产环境 INSTALL_QLIB=1 时安装 pyqlib + LightGBM，避免与主环境 pandas>=3 冲突）
+ARG INSTALL_QLIB=0
+RUN if [ "$INSTALL_QLIB" = "1" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/* && \
+      python -m venv /opt/qlib-env && \
+      /opt/qlib-env/bin/pip install --no-cache-dir -i "$PIP_INDEX_URL" -r /app/qlib_bridge/requirements-qlib.txt pyarrow; \
+    fi
+
 EXPOSE 8000
 CMD ["advisor", "serve", "--host", "0.0.0.0", "--port", "8000"]
 

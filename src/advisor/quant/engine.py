@@ -495,7 +495,7 @@ class QlibSubprocessBackend:
                 s.qlib_python
                 and s.qlib_data_dir
                 and Path(s.qlib_python).exists()
-                and Path(s.qlib_data_dir).exists()
+                and (Path(s.qlib_data_dir) / "calendars" / "day.txt").exists()
                 and (ROOT / "qlib_bridge" / "run_qlib.py").exists()
             )
         except OSError:

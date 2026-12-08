@@ -38,5 +38,6 @@ yarn-error.log*
 # Runtime outputs & backups
 reports/*
 !reports/.gitkeep
+qlib_data/
 backup_*.gz
 *.log

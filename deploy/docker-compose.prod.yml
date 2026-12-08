@@ -4,8 +4,8 @@
 
 services:
   mongo:
-    command: ["mongod", "--wiredTigerCacheSizeGB", "0.5"]
-    mem_limit: 1g
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.4"]
+    mem_limit: 800m
     logging:
       driver: "json-file"
       options:
@@ -19,7 +19,13 @@ services:
         PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.12-slim}
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
-    mem_limit: 2g
+        INSTALL_QLIB: ${INSTALL_QLIB:-1}
+    environment:
+      QLIB_PYTHON: /opt/qlib-env/bin/python
+      QLIB_DATA_DIR: /data/qlib_cn_data
+    volumes:
+      - ${QLIB_HOST_DATA_DIR:-./qlib_data/cn_data}:/data/qlib_cn_data:ro
+    mem_limit: 2800m
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/session', timeout=3)"]
       interval: 30s

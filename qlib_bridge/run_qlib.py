@@ -181,7 +181,7 @@ def run_qlib_backtest(spec: dict[str, Any]) -> dict[str, Any]:
         reg_lambda=10.0,
         n_estimators=400,
         random_state=42,
-        n_jobs=-1,
+        n_jobs=min(4, os.cpu_count() or 2),
         verbose=-1,
     )
     model.fit(
